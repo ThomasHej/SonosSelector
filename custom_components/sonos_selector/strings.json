@@ -1,0 +1,20 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Sonos Selector",
+        "description": "Choose the Sonos speakers the card may control.",
+        "data": { "entities": "Speakers" }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Speakers",
+        "description": "Sonos speakers the card may control.",
+        "data": { "entities": "Speakers" }
+      }
+    }
+  }
+}
