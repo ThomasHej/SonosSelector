@@ -1,31 +1,27 @@
 # Sonos Selector
 
-Home Assistant custom integration with a dashboard card that makes the core **Sonos** integration easy to
-control: tick the speakers you want, then group, ungroup, play/pause, set volume and pick a favorite.
+A Home Assistant dashboard card for everyday Sonos use: **4 preset buttons**, play/pause and a volume slider.
 
-## Install
+## Install (HACS)
 
-- **Manual:** copy `custom_components/sonos_selector` into `config/custom_components/`, restart HA.
-- **HACS:** add this repo as a custom repository (type *Integration*), install, restart.
+HACS → ⋮ → *Custom repositories* → add this repo as type **Dashboard** → install → reload the browser.
 
-Then *Settings → Devices & services → Add integration → Sonos Selector* and choose the speakers the card may
-control (change later via **Configure**). The Sonos integration must already be set up.
+## Use
 
-## Card
+Add the card via the dashboard editor (*Sonos Selector*) or YAML:
 
 ```yaml
 type: custom:sonos-selector-card
-title: Sonos        # optional
-columns: 2          # tiles per row
+entity: media_player.living_room
+title: Living room   # optional
 ```
 
-- **Tap a tile** to select/deselect a speaker. Tiles show state, now-playing and which group the speaker is in.
-- **Group** - joins the selected speakers (the first selected becomes the leader).
-- **Ungroup** - removes the selected speakers from their groups.
-- **Party** - groups every speaker.
-- **Play/Pause, Prev, Next** - act on the selected speakers (grouped speakers only once per group).
-- **Volume** - slider sets the volume on all selected speakers; each tile also has its own slider.
-- **Favorite** - picks a Sonos favorite/source on the leader of each selected group.
+- **Tap** a button to play its source. An empty button opens the picker.
+- **Long press** a button to configure it:
+  - *Use what's playing now* captures the current source, or
+  - browse your Sonos library (favorites, playlists, radio, ...) and press **Select**.
+  - *Clear slot* empties it.
+- Play/pause and the volume slider control the chosen player.
 
-Only standard `media_player` services are used (`join`, `unjoin`, `volume_set`, `select_source`, ...), so it
-works with anything the Sonos integration exposes.
+Presets are saved per HA user (via HA's frontend storage, with a browser fallback), so they follow you across devices.
+Sources are started with `media_player.play_media`, so what you pick must be playable by your Sonos integration.

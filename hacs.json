@@ -1,4 +1,5 @@
 {
   "name": "Sonos Selector",
+  "filename": "sonos-selector-card.js",
   "render_readme": true
 }
