@@ -6,10 +6,22 @@ const ICONS = {
   plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
   folder: "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z",
   music: "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z",
+  playlist: "M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z",
+  radio: "M3.24 6.15C2.51 6.43 2 7.17 2 8v12c0 1.1.89 2 2 2h16c1.11 0 2-.9 2-2V8c0-1.11-.89-2-2-2H8.3l8.26-3.34L15.88 1 3.24 6.15zM7 20c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm13-8h-2v-2h-2v2H4V8h16v4z",
+  album: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 14.5c-2.49 0-4.5-2.01-4.5-4.5S9.51 7.5 12 7.5s4.5 2.01 4.5 4.5-2.01 4.5-4.5 4.5zm0-5.5c-.55 0-1 .45-1 1s.45 1 1 1 1-.45 1-1-.45-1-1-1z",
+  artist: "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z",
   vol: "M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z",
 };
 const icon = (p, s = 24) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24"><path fill="currentColor" d="${p}"/></svg>`;
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const kindIcon = (cls, type, title) => {
+  const t = `${cls || ""} ${type || ""} ${title || ""}`.toLowerCase();
+  if (/radio|station|channel|tunein|stream/.test(t)) return ICONS.radio;
+  if (/playlist/.test(t)) return ICONS.playlist;
+  if (/album/.test(t)) return ICONS.album;
+  if (/artist|genre|composer/.test(t)) return ICONS.artist;
+  return ICONS.music;
+};
 const SLOTS = 4;
 const LONG_MS = 600;
 
@@ -38,7 +50,7 @@ class SonosSelectorCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     if (!this._loaded) { this._loaded = true; this._loadPresets(); }
-    if (!this._drag && !this._pressing) this._render();
+    if (!this._drag && !this._pressing && !this._dialog) this._render();
   }
 
   get _key() { return "sonos_selector_" + this._config.entity.replace(/\W/g, "_"); }
@@ -117,7 +129,7 @@ class SonosSelectorCard extends HTMLElement {
     let hit = null;
     try { hit = await this._findContainer(names); } catch (_) {}
     if (hit) {
-      this._choose({ id: hit.media_content_id, type: hit.media_content_type, title: hit.title, sub: "", img: hit.thumbnail ? await this._signed(hit.thumbnail) : null });
+      this._choose({ id: hit.media_content_id, type: hit.media_content_type, title: hit.title, cls: hit.media_class, sub: "", img: hit.thumbnail ? await this._signed(hit.thumbnail) : null });
       return;
     }
     d.loading = false;
@@ -140,24 +152,30 @@ class SonosSelectorCard extends HTMLElement {
       return this._hass.callWS(m);
     };
     const root = await browse();
-    const queue = (root.children || []).filter((c) => /favorit|playlist/i.test(c.title + " " + c.media_content_id));
+    const queue = (root.children || []).filter((c) => /favorit|playlist|librar/i.test(c.title + " " + c.media_content_id));
+    const norm = (x) => (x || "").trim().toLowerCase();
+    const matches = (t) => names.some((n) => t === n || (n.length > 3 && (t.includes(n) || n.includes(t)) && t.length > 3));
+    let best = null;
     for (let depth = 0; queue.length && depth < 40; depth++) {
       const n = queue.shift();
       if (n.can_expand) {
         let r; try { r = await browse(n.media_content_id, n.media_content_type); } catch (_) { continue; }
         for (const c of r.children || []) {
-          if (c.can_play && names.includes((c.title || "").trim().toLowerCase())) return c;
-          if (c.can_expand) queue.push(c);
+          const t = norm(c.title);
+          if (c.can_play && names.includes(t)) return c;
+          if (c.can_play && !best && matches(t)) best = c;
+          if (c.can_expand && (!/librar/i.test(n.title + n.media_content_id) || /playlist/i.test(c.title + c.media_content_id))) queue.push(c);
         }
       }
     }
-    return null;
+    return best;
   }
   _useTrack() {
     const a = this._state.attributes;
     this._choose({
       id: a.media_content_id,
       type: a.media_content_type || "music",
+      cls: "track",
       title: a.media_channel || a.media_title || a.friendly_name,
       sub: a.media_artist || "",
       img: a.entity_picture ? this._hass.hassUrl(a.entity_picture) : null,
@@ -172,8 +190,8 @@ class SonosSelectorCard extends HTMLElement {
     const playing = s.state === "playing";
     const vol = Math.round((s.attributes.volume_level || 0) * 100);
     const btns = this._presets.map((p, i) => `
-      <div class="slot ${p ? "" : "empty"} ${this._isActive(p) ? "active" : ""}" data-i="${i}">
-        ${p?.img ? `<img src="${esc(p.img)}" alt="">` : ""}
+      <div class="slot ${p ? "" : "empty"} ${p && p.gfx === false ? "txt" : ""} ${this._isActive(p) ? "active" : ""}" data-i="${i}">
+        ${p && p.gfx !== false ? (p.img ? `<img src="${esc(p.img)}" alt="">` : `<div class="bigic">${icon(kindIcon(p.cls, p.type, p.title), 64)}</div>`) : ""}
         <div class="lbl">${p ? `<b>${esc(p.title)}</b><span>${esc(p.sub)}</span>` : icon(ICONS.plus, 32) + "<span>Hold to set</span>"}</div>
       </div>`).join("");
 
@@ -186,6 +204,13 @@ class SonosSelectorCard extends HTMLElement {
           -webkit-user-select: none; touch-action: manipulation; display: flex; align-items: flex-end;
           background: var(--secondary-background-color); border: 2px solid transparent; box-sizing: border-box; }
         .slot.active { border-color: var(--primary-color); }
+        .bigic { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding-bottom: 28px; color: var(--secondary-text-color); }
+        .slot.txt { align-items: center; justify-content: center; text-align: center; background: var(--primary-color); color: var(--text-primary-color, #fff); }
+        .slot.txt .lbl { align-items: center; background: none; }
+        .slot.txt .lbl b { white-space: normal; font-size: 1.15em; }
+        .edit { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--divider-color); }
+        .edit input[type=text] { padding: 8px; border-radius: 8px; border: 1px solid var(--divider-color); background: transparent; color: var(--primary-text-color); font-size: 1em; }
+        .edit label { display: flex; align-items: center; gap: 8px; }
         .slot.empty { align-items: center; justify-content: center; color: var(--secondary-text-color); border: 2px dashed var(--divider-color); }
         .slot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
         .lbl { position: relative; width: 100%; padding: 8px; box-sizing: border-box; display: flex; flex-direction: column; }
@@ -230,6 +255,14 @@ class SonosSelectorCard extends HTMLElement {
     this._bind();
   }
 
+  _editHtml() {
+    const d = this._dialog, p = this._presets[d.slot];
+    const label = d.label ?? p.title, gfx = d.gfx ?? p.gfx !== false;
+    return `<div class="edit"><b>Current: ${esc(p.title)}</b>
+      <input type="text" id="lbl" value="${esc(label)}" placeholder="Button text">
+      <label><input type="checkbox" id="gfx" ${gfx ? "checked" : ""}> Show picture/icon (otherwise text only)</label>
+      <button class="b pri" id="saveapp">Save text &amp; style</button></div>`;
+  }
   _dialogHtml() {
     const d = this._dialog;
     const s = this._state;
@@ -250,6 +283,7 @@ class SonosSelectorCard extends HTMLElement {
         <button class="b" id="close">✕</button>
       </div>
       <div class="dl">
+        ${!d.stack.length && this._presets[d.slot] ? this._editHtml() : ""}
         ${!d.stack.length && canCur ? `<div class="row" id="cur"><div class="th">${icon(ICONS.play, 22)}</div>
           <div class="n"><b>Use what's playing now</b><br><small>${esc(s.attributes.media_title || "")}</small></div></div>` : ""}
         ${d.note && !d.stack.length ? `<div class="msg">${esc(d.note)}</div>` + (d.canTrack ? `<div class="row" id="track"><div class="th">${icon(ICONS.music, 22)}</div><div class="n">Save current track only</div></div>` : "") : ""}
@@ -293,6 +327,15 @@ class SonosSelectorCard extends HTMLElement {
     r.getElementById("ov").onclick = (e) => { if (e.target.id === "ov") { this._dialog = null; this._render(); } };
     const back = r.getElementById("back");
     if (back) back.onclick = () => { d.stack.pop(); this._browse(); };
+    const lbl = r.getElementById("lbl");
+    if (lbl) {
+      lbl.oninput = () => (d.label = lbl.value);
+      r.getElementById("gfx").onchange = (e) => (d.gfx = e.target.checked);
+      r.getElementById("saveapp").onclick = () => {
+        const p = this._presets[d.slot];
+        this._choose({ ...p, title: (d.label ?? p.title).trim() || p.title, gfx: d.gfx ?? p.gfx !== false });
+      };
+    }
     const trk = r.getElementById("track");
     if (trk) trk.onclick = () => this._useTrack();
     const cur = r.getElementById("cur");
@@ -304,7 +347,7 @@ class SonosSelectorCard extends HTMLElement {
         const it = d.items[+row.dataset.k];
         const pick = e.target.closest("[data-pick]");
         if (pick || (it.can_play && !it.can_expand)) {
-          this._choose({ id: it.media_content_id, type: it.media_content_type, title: it.title, sub: "", img: it._img || null });
+          this._choose({ id: it.media_content_id, type: it.media_content_type, title: it.title, cls: it.media_class, sub: "", img: it._img || null });
         } else if (it.can_expand) {
           d.stack.push({ id: it.media_content_id, type: it.media_content_type, title: it.title });
           this._browse();

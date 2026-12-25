@@ -20,6 +20,7 @@ title: Living room   # optional
 - **Long press** a button to configure it:
   - *Use what's playing now* captures the current source, or
   - browse your Sonos library (favorites, playlists, radio, ...) and press **Select**.
+  - Change the button text and choose *picture/icon* or *text only*.
   - *Clear slot* empties it.
 - Play/pause and the volume slider control the chosen player.
 
