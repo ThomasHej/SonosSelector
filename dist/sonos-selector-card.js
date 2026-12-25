@@ -107,9 +107,54 @@ class SonosSelectorCard extends HTMLElement {
     this._savePresets();
     this._render();
   }
-  _useCurrent() {
-    const s = this._state, a = s.attributes;
-    if (!a.media_content_id) return;
+  // The player's media_content_id is only the current *track*. To save the whole
+  // playlist / radio station, find the matching Sonos favorite or playlist by name.
+  async _useCurrent() {
+    const d = this._dialog, a = this._state.attributes;
+    const names = [a.source, a.media_playlist, a.media_channel, a.media_album_name]
+      .filter((x) => x && typeof x === "string").map((x) => x.trim().toLowerCase());
+    d.loading = true; d.note = null; this._render();
+    let hit = null;
+    try { hit = await this._findContainer(names); } catch (_) {}
+    if (hit) {
+      this._choose({ id: hit.media_content_id, type: hit.media_content_type, title: hit.title, sub: "", img: hit.thumbnail ? await this._signed(hit.thumbnail) : null });
+      return;
+    }
+    d.loading = false;
+    d.note = "Couldn't find the playlist/station among your Sonos favorites, so it can't be saved as a whole. " +
+      "Add it to Sonos favorites, or pick it by browsing. You can also save just the current track:";
+    d.canTrack = true;
+    this._render();
+  }
+  async _signed(t) {
+    try {
+      if (t.startsWith("/")) t = (await this._hass.callWS({ type: "auth/sign_path", path: t })).path;
+      return t.startsWith("/") ? this._hass.hassUrl(t) : t;
+    } catch (_) { return null; }
+  }
+  async _findContainer(names) {
+    if (!names.length) return null;
+    const browse = (id, type) => {
+      const m = { type: "media_player/browse_media", entity_id: this._config.entity };
+      if (id) { m.media_content_id = id; m.media_content_type = type; }
+      return this._hass.callWS(m);
+    };
+    const root = await browse();
+    const queue = (root.children || []).filter((c) => /favorit|playlist/i.test(c.title + " " + c.media_content_id));
+    for (let depth = 0; queue.length && depth < 40; depth++) {
+      const n = queue.shift();
+      if (n.can_expand) {
+        let r; try { r = await browse(n.media_content_id, n.media_content_type); } catch (_) { continue; }
+        for (const c of r.children || []) {
+          if (c.can_play && names.includes((c.title || "").trim().toLowerCase())) return c;
+          if (c.can_expand) queue.push(c);
+        }
+      }
+    }
+    return null;
+  }
+  _useTrack() {
+    const a = this._state.attributes;
     this._choose({
       id: a.media_content_id,
       type: a.media_content_type || "music",
@@ -207,6 +252,7 @@ class SonosSelectorCard extends HTMLElement {
       <div class="dl">
         ${!d.stack.length && canCur ? `<div class="row" id="cur"><div class="th">${icon(ICONS.play, 22)}</div>
           <div class="n"><b>Use what's playing now</b><br><small>${esc(s.attributes.media_title || "")}</small></div></div>` : ""}
+        ${d.note && !d.stack.length ? `<div class="msg">${esc(d.note)}</div>` + (d.canTrack ? `<div class="row" id="track"><div class="th">${icon(ICONS.music, 22)}</div><div class="n">Save current track only</div></div>` : "") : ""}
         ${list}
       </div>
       <div class="df">${this._presets[d.slot] ? `<button class="b" id="clear">Clear slot</button>` : ""}</div>
@@ -247,6 +293,8 @@ class SonosSelectorCard extends HTMLElement {
     r.getElementById("ov").onclick = (e) => { if (e.target.id === "ov") { this._dialog = null; this._render(); } };
     const back = r.getElementById("back");
     if (back) back.onclick = () => { d.stack.pop(); this._browse(); };
+    const trk = r.getElementById("track");
+    if (trk) trk.onclick = () => this._useTrack();
     const cur = r.getElementById("cur");
     if (cur) cur.onclick = () => this._useCurrent();
     const clr = r.getElementById("clear");
