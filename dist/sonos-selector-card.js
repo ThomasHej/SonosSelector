@@ -148,7 +148,7 @@ class SonosSelectorCard extends HTMLElement {
     if (!names.length) return null;
     const browse = (id, type) => {
       const m = { type: "media_player/browse_media", entity_id: this._config.entity };
-      if (id) { m.media_content_id = id; m.media_content_type = type; }
+      if (type) { m.media_content_id = id || ""; m.media_content_type = type; } // Sonos "Favorites" has an empty id
       return this._hass.callWS(m);
     };
     const root = await browse();
