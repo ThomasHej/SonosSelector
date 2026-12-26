@@ -113,7 +113,20 @@ class SonosSelectorCard extends HTMLElement {
       if (this._dialog) this._render();
     } catch (_) {}
   }
-  _choose(p) {
+  async _toData(url, size = 300) {
+    if (!url) return null;
+    if (url.startsWith("data:")) return url;
+    try {
+      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+      const k = Math.min(1, size / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      return c.toDataURL("image/jpeg", 0.8);
+    } catch (_) { return null; }
+  }
+  async _choose(p) {
+    if (p && p.img) p = { ...p, img: await this._toData(p.img) };
     this._presets[this._dialog.slot] = p;
     this._dialog = null;
     this._savePresets();
@@ -123,18 +136,29 @@ class SonosSelectorCard extends HTMLElement {
   // playlist / radio station, find the matching Sonos favorite or playlist by name.
   async _useCurrent() {
     const d = this._dialog, a = this._state.attributes;
+    d.loading = true; d.note = null; d.capErr = null; this._render();
+    let cap = null;
+    try {
+      cap = await this._hass.callWS({ type: "sonos_selector/capture", entity_id: this._config.entity, name: a.media_playlist || a.source || "" });
+    } catch (e) { d.capErr = e.message || String(e); }
+    if (cap?.queue) {
+      this._choose({ id: cap.id, type: cap.type, title: cap.title, cls: "playlist", sub: "", img: cap.image });
+      return;
+    }
+    // Radio / line-in / no backend: match a favorite, else offer the stream/track itself.
+    d.capImg = cap?.image || null;
     const names = [a.source, a.media_playlist, a.media_channel, a.media_album_name]
       .filter((x) => x && typeof x === "string").map((x) => x.trim().toLowerCase());
-    d.loading = true; d.note = null; this._render();
     let hit = null;
     try { hit = await this._findContainer(names); } catch (_) {}
     if (hit) {
-      this._choose({ id: hit.media_content_id, type: hit.media_content_type, title: hit.title, cls: hit.media_class, sub: "", img: hit.thumbnail ? await this._signed(hit.thumbnail) : null });
+      this._choose({ id: hit.media_content_id, type: hit.media_content_type, title: hit.title, cls: hit.media_class, sub: "",
+        img: hit.thumbnail ? await this._signed(hit.thumbnail) : d.capImg });
       return;
     }
     d.loading = false;
-    d.note = "Couldn't find the playlist/station among your Sonos favorites, so it can't be saved as a whole. " +
-      "Add it to Sonos favorites, or pick it by browsing. You can also save just the current track:";
+    d.note = (d.capErr ? "Capture unavailable (" + d.capErr + "). " : "") +
+      "Couldn't save it as a whole. You can save just what is playing right now:";
     d.canTrack = true;
     this._render();
   }
@@ -178,7 +202,7 @@ class SonosSelectorCard extends HTMLElement {
       cls: "track",
       title: a.media_channel || a.media_title || a.friendly_name,
       sub: a.media_artist || "",
-      img: a.entity_picture ? this._hass.hassUrl(a.entity_picture) : null,
+      img: this._dialog?.capImg || (a.entity_picture ? this._hass.hassUrl(a.entity_picture) : null),
     });
   }
 
@@ -261,6 +285,11 @@ class SonosSelectorCard extends HTMLElement {
     return `<div class="edit"><b>Current: ${esc(p.title)}</b>
       <input type="text" id="lbl" value="${esc(label)}" placeholder="Button text">
       <label><input type="checkbox" id="gfx" ${gfx ? "checked" : ""}> Show picture/icon (otherwise text only)</label>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <label class="b" style="cursor:pointer">Own picture…<input type="file" id="pic" accept="image/*" hidden></label>
+        <button class="b" id="nopic">Remove picture</button>
+        <span style="font-size:.8em;color:var(--secondary-text-color)">${d.img === undefined ? "" : d.img ? "new picture chosen" : "picture removed"}</span>
+      </div>
       <button class="b pri" id="saveapp">Save text &amp; style</button></div>`;
   }
   _dialogHtml() {
@@ -331,9 +360,16 @@ class SonosSelectorCard extends HTMLElement {
     if (lbl) {
       lbl.oninput = () => (d.label = lbl.value);
       r.getElementById("gfx").onchange = (e) => (d.gfx = e.target.checked);
+      r.getElementById("pic").onchange = (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        const fr = new FileReader();
+        fr.onload = async () => { d.img = await this._toData(fr.result); this._render(); };
+        fr.readAsDataURL(f);
+      };
+      r.getElementById("nopic").onclick = () => { d.img = null; this._render(); };
       r.getElementById("saveapp").onclick = () => {
         const p = this._presets[d.slot];
-        this._choose({ ...p, title: (d.label ?? p.title).trim() || p.title, gfx: d.gfx ?? p.gfx !== false });
+        this._choose({ ...p, img: d.img === undefined ? p.img : d.img, title: (d.label ?? p.title).trim() || p.title, gfx: d.gfx ?? p.gfx !== false });
       };
     }
     const trk = r.getElementById("track");
@@ -377,10 +413,12 @@ class SonosSelectorCardEditor extends HTMLElement {
   }
 }
 
-customElements.define("sonos-selector-card", SonosSelectorCard);
-customElements.define("sonos-selector-card-editor", SonosSelectorCardEditor);
+if (!customElements.get("sonos-selector-card")) {
+  customElements.define("sonos-selector-card", SonosSelectorCard);
+  customElements.define("sonos-selector-card-editor", SonosSelectorCardEditor);
+}
 window.customCards = window.customCards || [];
-window.customCards.push({
+if (!window.customCards.some((c) => c.type === "sonos-selector-card")) window.customCards.push({
   type: "sonos-selector-card",
   name: "Sonos Selector",
   description: "4 preset sources, play/pause and volume for a Sonos player.",

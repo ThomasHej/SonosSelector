@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Sonos Selector",
+        "description": "Adds the Sonos Selector card and its capture service. The Sonos integration must already be set up."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Sonos Selector is already set up."
+    }
+  }
+}

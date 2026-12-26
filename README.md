@@ -1,14 +1,13 @@
 # Sonos Selector
 
-A Home Assistant dashboard card for everyday Sonos use: **4 preset buttons**, play/pause and a volume slider.
+A Home Assistant integration with a dashboard card for everyday Sonos use: **4 preset buttons**, play/pause and a
+volume slider. Play something in the Sonos app (or anywhere), long-press a button, and it is saved there.
 
-## Install (HACS)
+## Install
 
-HACS → ⋮ → *Custom repositories* → add this repo as type **Dashboard** → install → reload the browser.
-
-## Use
-
-Add the card via the dashboard editor (*Sonos Selector*) or YAML:
+1. Marketplace (HACS) → ⋮ → *Custom repositories* → add `ThomasHej/SonosSelector` as type **Integration** → download → restart HA.
+2. *Settings → Devices & services → Add integration → Sonos Selector* (the Sonos integration must already be set up).
+3. Hard-refresh the browser, then add the **Sonos Selector** card to a dashboard (the card is loaded by the integration, no resource needed).
 
 ```yaml
 type: custom:sonos-selector-card
@@ -16,13 +15,15 @@ entity: media_player.living_room
 title: Living room   # optional
 ```
 
-- **Tap** a button to play its source. An empty button opens the picker.
-- **Long press** a button to configure it:
-  - *Use what's playing now* captures the current source, or
-  - browse your Sonos library (favorites, playlists, radio, ...) and press **Select**.
-  - Change the button text and choose *picture/icon* or *text only*.
-  - *Clear slot* empties it.
-- Play/pause and the volume slider control the chosen player.
+## Use
 
-Presets are saved per HA user (via HA's frontend storage, with a browser fallback), so they follow you across devices.
-Sources are started with `media_player.play_media`, so what you pick must be playable by your Sonos integration.
+- **Tap** a button to play it. An empty button opens the picker.
+- **Long press** to configure:
+  - **Use what's playing now** - captures the whole playlist/album queue as a Sonos playlist named `SS: <name>`
+    (re-capturing replaces it), or the station for radio. The picture is a 2×2 collage of the first four covers.
+  - Or browse your Sonos favorites and library and press **Select**.
+  - Edit the button text, choose picture/icon or text only, upload your own picture, or clear the slot.
+
+Presets are stored per HA user. Pictures are stored as small copies, so they keep working when Sonos is off.
+The integration (not your phone) talks to the speakers, so only Home Assistant needs to reach them.
+Playlists created by this integration are always prefixed `SS: `; your own Sonos playlists are never touched.
