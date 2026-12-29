@@ -246,7 +246,7 @@ class SonosSelectorCard extends HTMLElement {
   // Also used for library picks: ref is then the favorite, playlist or link.
   async _openCapture(kind, ref = "", from = "menu") {
     const d = this._dialog, a = this._state.attributes;
-    const f = (d.form = { kind, from, pick: !!ref, loading: true, name: "", shuffle: true, repeat: true, gfx: true });
+    const f = (d.form = { kind, from, pick: !!ref, loading: true, name: "", showname: true, shuffle: true, repeat: true, gfx: true });
     d.view = "form";
     this._render();
     const active = this._presets.find((p) => p && this._isActive(p));
@@ -266,18 +266,18 @@ class SonosSelectorCard extends HTMLElement {
     const d = this._dialog, p = this._presets[d.slot];
     d.view = "form";
     d.form = { edit: true, from: "menu", kind: kindOf(p), id: p.id, pictureOf: kindOf(p) === "playlist" ? p.id : "", name: p.title, img: p.img, sub: p.sub,
-      shuffle: p.shuffle !== false, repeat: p.repeat !== false, gfx: p.gfx !== false };
+      shuffle: p.shuffle !== false, repeat: p.repeat !== false, gfx: p.gfx !== false, showname: p.showname !== false };
     this._render();
   }
   async _saveForm() {
     const d = this._dialog, f = d.form, entity = this._config.entity;
     if (f.saving || f.loading || f.picking || !f.name.trim()) return;
     const title = f.name.trim(), play = isList(f.kind, f.id || f.data?.uri) ? { shuffle: f.shuffle, repeat: f.repeat } : {};
-    if (f.edit) { await this._choose(d, { ...this._presets[d.slot], title, img: f.img, gfx: f.gfx, ...play }); return; }
+    if (f.edit) { await this._choose(d, { ...this._presets[d.slot], title, img: f.img, gfx: f.gfx, showname: f.showname, ...play }); return; }
     if (f.pick || f.kind !== "playlist") {
       const x = f.data, cls = x.cls || { radio: "radio", track: "track", input: "radio" }[f.kind] || (/album/i.test(x.sub) ? "album" : "playlist");
       await this._choose(d, { ...(f.kind ? { kind: f.kind, meta: x.meta || "" } : {}), id: x.uri, type: x.type || "music", title, name: x.title,
-        cls, sub: f.kind === "track" ? x.sub || "" : "", img: f.img, gfx: f.gfx, ...play });
+        cls, sub: f.kind === "track" ? x.sub || "" : "", img: f.img, gfx: f.gfx, showname: f.showname, ...play });
       return;
     }
     f.saving = true; f.error = null;
@@ -289,7 +289,7 @@ class SonosSelectorCard extends HTMLElement {
       return;
     }
     if (!cap) { f.saving = false; this._render(); return; }
-    await this._choose(d, { kind: "playlist", own: true, id: cap.id, type: cap.type, cls: "playlist", title, sub: "", img: f.img, gfx: f.gfx, ...play });
+    await this._choose(d, { kind: "playlist", own: true, id: cap.id, type: cap.type, cls: "playlist", title, sub: "", img: f.img, gfx: f.gfx, showname: f.showname, ...play });
   }
   // Picture changes in the menu are saved right away.
   _setPicture(img) {
@@ -319,7 +319,7 @@ class SonosSelectorCard extends HTMLElement {
   async _pickBrowsed(it) {
     const d = this._dialog, m = /spotify[:/]+(playlist|album|track)[:/](\w+)/.exec(it.media_content_id);
     if (m) { this._openCapture("link", `https://open.spotify.com/${m[1]}/${m[2]}`, "browse"); return; }
-    const f = (d.form = { pick: true, kind: null, from: "browse", loading: true, name: it.title, gfx: true,
+    const f = (d.form = { pick: true, kind: null, from: "browse", loading: true, name: it.title, showname: true, gfx: true,
       data: { title: it.title, uri: it.media_content_id, type: it.media_content_type, cls: it.media_class } });
     d.view = "form";
     this._render();
@@ -357,7 +357,7 @@ class SonosSelectorCard extends HTMLElement {
       <div class="slot ${p ? "" : "empty"} ${p && p.gfx === false ? "txt" : ""} ${this._isActive(p) ? "active" : ""} ${this._starting === i ? "wait" : ""}" data-i="${i}"
         role="button" tabindex="0" aria-label="${esc(p ? p.title : `Empty button ${i + 1}`)}" title="${p ? "" : "Hold to set"}">
         ${p && p.gfx !== false ? (p.img ? `<img src="${esc(p.img)}" alt="">` : `<div class="bigic">${icon(kindIcon(p.cls, p.type, p.title), 64)}</div>`) : ""}
-        <div class="lbl">${p ? `<b>${esc(p.title)}</b><span>${esc(p.sub)}</span>` : icon(ICONS.plus, 32) + "<span>Hold to set</span>"}</div>
+        ${p && p.showname === false && p.gfx !== false ? "" : `<div class="lbl">${p ? `<b>${esc(p.title)}</b><span>${esc(p.sub)}</span>` : icon(ICONS.plus, 32) + "<span>Hold to set</span>"}</div>`}
       </div>`).join("");
 
     // Rebuilding the DOM loses focus and scroll position; put them back afterwards.
@@ -528,7 +528,7 @@ class SonosSelectorCard extends HTMLElement {
       ${f.picking ? `<div class="bar"></div>` : ""}
       ${sub ? `<div class="hint center">${esc(sub)}</div>` : ""}
       <label class="fld"><span class="hint">Name</span><input type="text" id="lbl" value="${esc(f.name)}" autocomplete="off"></label>
-      <div>${isList(f.kind, f.id || f.data?.uri) ? tog("shuffle", "Shuffle") + tog("repeat", "Repeat") : ""}${tog("gfx", "Show picture on button")}</div>
+      <div>${tog("showname", "Show name on button")}${isList(f.kind, f.id || f.data?.uri) ? tog("shuffle", "Shuffle") + tog("repeat", "Repeat") : ""}${tog("gfx", "Show picture on button")}</div>
       ${f.error ? `<div class="err">${esc(f.error)}</div>` : ""}
       ${f.saving ? `<div class="bar"></div>` : ""}
       <div class="btns">
@@ -634,7 +634,7 @@ class SonosSelectorCard extends HTMLElement {
     const d = this._dialog;
     const on = (id, fn, ev = "onclick") => { const el = r.getElementById(id); if (el) el[ev] = fn; };
     on("close", () => this._closeDialog());
-    on("ov", (e) => { if (e.target.id === "ov") this._closeDialog(); });
+    // Clicking outside does nothing on purpose: it is too easy to lose what you were editing.
     on("ov", (e) => { if (e.key === "Escape") this._closeDialog(); }, "onkeydown");
     // menu
     r.querySelectorAll("[data-cap]").forEach((el) => (el.onclick = () => this._openCapture(el.dataset.cap)));
@@ -661,7 +661,12 @@ class SonosSelectorCard extends HTMLElement {
     // capture / edit form
     on("lbl", (e) => { d.form.name = e.target.value; r.getElementById("save").disabled = !d.form.name.trim() || !!d.form.saving || !!d.form.picking; }, "oninput");
     on("lbl", (e) => { if (e.key === "Enter") this._saveForm(); }, "onkeydown");
-    ["shuffle", "repeat", "gfx"].forEach((id) => on(id, (e) => (d.form[id] = e.target.checked), "onchange"));
+    ["shuffle", "repeat"].forEach((id) => on(id, (e) => (d.form[id] = e.target.checked), "onchange"));
+    // A button needs a name or a picture, so switching one off switches the other on.
+    [["showname", "gfx"], ["gfx", "showname"]].forEach(([id, other]) => on(id, (e) => {
+      d.form[id] = e.target.checked;
+      if (!d.form[id]) d.form[other] = r.getElementById(other).checked = true;
+    }, "onchange"));
     on("save", () => this._saveForm());
     on("cancel", () => { const to = d.form.from; if (to === "browse") { d.view = to; d.form = null; this._render(); } else this._setView(to); });
     on("newpic", () => this._newPicture());

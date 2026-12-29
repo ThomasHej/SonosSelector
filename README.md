@@ -25,7 +25,7 @@ title: Living room   # optional
     Not happy with it? **Select another picture** makes a new one from four other random covers.
   - **Select from Library** - paste a Spotify link (*Share > Copy link* on a playlist, album or track), or pick one of your
     Sonos favorites or playlists. *More sources in Home Assistant* opens HA's media browser (radio, local music, ...).
-  - **Delete current picture**, **Upload new picture**, **Edit Options** (name, picture, shuffle, repeat) or **Clear button**.
+  - **Delete current picture**, **Upload new picture**, **Edit Options** (name, show name, picture, shuffle, repeat) or **Clear button**.
 - Below the buttons: play/pause, next track, volume, and the position in the queue (`3/10`).
 
 Shuffle queues the tracks in a new random order on every tap, so the position counts 1/10, 2/10, ...
