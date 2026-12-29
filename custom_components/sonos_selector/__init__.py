@@ -119,14 +119,16 @@ async def ws_library(hass: HomeAssistant, connection, msg) -> None:
     {
         vol.Required("type"): "sonos_selector/picture",
         **_ENTITY,
-        vol.Optional("playlist", default=""): str,
+        vol.Required("kind"): vol.In(["queue", "playlist", "container", "link"]),
+        vol.Optional("ref", default=""): str,
+        vol.Optional("meta", default=""): str,
         vol.Optional("exclude", default=[]): [str],
     }
 )
 @websocket_api.async_response
 async def ws_picture(hass: HomeAssistant, connection, msg) -> None:
     """Make another random collage."""
-    args = (msg["playlist"], msg["exclude"])
+    args = (msg["kind"], msg["ref"], msg["meta"], msg["exclude"])
     if (result := await _run(hass, connection, msg, capture.picture, *args)) is not None:
         connection.send_result(msg["id"], result)
 
@@ -170,21 +172,21 @@ async def ws_remove(hass: HomeAssistant, connection, msg) -> None:
 )
 @websocket_api.async_response
 async def ws_play(hass: HomeAssistant, connection, msg) -> None:
-    """Play a captured preset. Answers once music starts; a long queue is completed after that."""
+    """Play a captured preset. Answers once music starts; the rest of a long queue is shuffled after that."""
     args = (msg["kind"], msg["preset_id"], msg["meta"], msg["shuffle"], msg["repeat"])
     if (result := await _run(hass, connection, msg, capture.play, *args)) is None:
         return
-    uris, fill = result
+    uris, shuffle_rest = result
     hass.data.setdefault(DOMAIN, {})[msg["entity_id"]] = (
         msg["preset_id"],
         {_track_key(u) for u in uris},
     )
     connection.send_result(msg["id"])
-    if fill:
+    if shuffle_rest:
         try:
-            await hass.async_add_executor_job(fill)
+            await hass.async_add_executor_job(shuffle_rest)
         except Exception as err:  # noqa: BLE001 - the music already plays
-            _LOGGER.warning("Could not queue all of %s: %r", msg["preset_id"], err)
+            _LOGGER.warning("Could not shuffle all of %s: %r", msg["preset_id"], err)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "sonos_selector/active", **_ENTITY})

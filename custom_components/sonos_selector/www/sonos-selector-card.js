@@ -27,6 +27,13 @@ const kindIcon = (cls, type, title) => {
 const kindOf = (p) => p.kind || (p.own ? "playlist" : null);
 // Kinds with several tracks, so shuffle and repeat make sense.
 const isList = (kind, id) => ["playlist", "container"].includes(kind) || (kind === "link" && !/\/(track|episode)\//.test(id || ""));
+// Spotify link for an id such as spotify:playlist:x or x-rincon-cpcontainer:...spotify%3aplaylist%3ax
+const spotifyLink = (id) => {
+  let s = id || "";
+  try { s = decodeURIComponent(s); } catch (_) {}
+  const m = /spotify(?:\.com)?[:/]+(playlist|album|track)[:/](\w+)/.exec(s);
+  return m ? `https://open.spotify.com/${m[1]}/${m[2]}` : null;
+};
 // Folders in HA's media browser that have no music for Sonos.
 const NO_MUSIC = /^media-source:\/\/(ai_task|camera|image|image_upload|shelly|tts)\b/;
 const SLOTS = 4;
@@ -243,6 +250,20 @@ class SonosSelectorCard extends HTMLElement {
     await this._store(d.slot, p);
   }
   // Capture: load name and picture first; nothing is stored until Save.
+  // Back to the picture it had first; favorites and Spotify links can fetch theirs again.
+  async _originalPicture() {
+    const d = this._dialog, f = d.form;
+    f.error = null;
+    if (!f.orig) {
+      f.picking = true;
+      this._render();
+      try { f.orig = (await this._ws("preview", { kind: "link", ref: spotifyLink(f.source?.ref) })).image; }
+      catch (e) { f.error = e.message || String(e); }
+      f.picking = false;
+    }
+    if (f.orig) { f.img = f.orig; f.arts = []; }
+    if (this._dialog === d && d.form === f) this._render();
+  }
   // Also used for library picks: ref is then the favorite, playlist or link.
   async _openCapture(kind, ref = "", from = "menu") {
     const d = this._dialog, a = this._state.attributes;
@@ -256,28 +277,44 @@ class SonosSelectorCard extends HTMLElement {
       f.kind = f.data.kind;
       f.name = f.data.title;
       f.arts = f.data.arts;
-      f.pictureOf = kind === "saved" ? ref : "";
-      f.img = f.data.image;
+      f.orig = f.img = f.data.image;
+      if (ref) f.source = { kind: f.kind, ref: f.data.uri, meta: f.data.meta || "" };
     } catch (e) { f.error = e.message || String(e); }
     f.loading = false;
     if (this._dialog === d && d.form === f) this._render();
   }
-  _openEdit() {
-    const d = this._dialog, p = this._presets[d.slot];
+  async _openEdit() {
+    const d = this._dialog, p = this._presets[d.slot], kind = kindOf(p);
+    const f = (d.form = { edit: true, from: "menu", kind, id: p.id, name: p.title, img: p.img, orig: p.orig || p.img, sub: p.sub,
+      shuffle: p.shuffle !== false, repeat: p.repeat !== false, gfx: p.gfx !== false, showname: p.showname !== false,
+      source: { kind, ref: p.id, meta: p.meta || "" } });
     d.view = "form";
-    d.form = { edit: true, from: "menu", kind: kindOf(p), id: p.id, pictureOf: kindOf(p) === "playlist" ? p.id : "", name: p.title, img: p.img, sub: p.sub,
-      shuffle: p.shuffle !== false, repeat: p.repeat !== false, gfx: p.gfx !== false, showname: p.showname !== false };
+    // Buttons from older versions don't say what they hold; look it up so they get shuffle, repeat and pictures.
+    const link = spotifyLink(p.id);
+    const old = kind ? null : /^FV:/.test(p.id) ? ["favorite", p.id] : /^SQ:/.test(p.id) || p.type === "playlist" ? ["saved", p.id] : link ? ["link", link] : null;
+    if (!old) { this._render(); return; }
+    f.loading = true;
     this._render();
+    try {
+      const x = await this._ws("preview", { kind: old[0], ref: old[1] });
+      f.upgrade = { kind: x.kind, id: x.uri, meta: x.meta || "", type: "music", name: x.title };
+      f.kind = x.kind; f.id = x.uri;
+      f.source = { kind: x.kind, ref: x.uri, meta: x.meta || "" };
+      f.img = p.img || x.image;
+      f.orig = p.orig || x.image || p.img;
+    } catch (_) {} // still editable as it is
+    f.loading = false;
+    if (this._dialog === d && d.form === f) this._render();
   }
   async _saveForm() {
     const d = this._dialog, f = d.form, entity = this._config.entity;
     if (f.saving || f.loading || f.picking || !f.name.trim()) return;
-    const title = f.name.trim(), play = isList(f.kind, f.id || f.data?.uri) ? { shuffle: f.shuffle, repeat: f.repeat } : {};
-    if (f.edit) { await this._choose(d, { ...this._presets[d.slot], title, img: f.img, gfx: f.gfx, showname: f.showname, ...play }); return; }
+    const title = f.name.trim(), orig = f.orig && f.orig !== f.img ? f.orig : null, play = isList(f.kind, f.id || f.data?.uri) ? { shuffle: f.shuffle, repeat: f.repeat } : {};
+    if (f.edit) { await this._choose(d, { ...this._presets[d.slot], ...f.upgrade, title, img: f.img, orig, gfx: f.gfx, showname: f.showname, ...play }); return; }
     if (f.pick || f.kind !== "playlist") {
       const x = f.data, cls = x.cls || { radio: "radio", track: "track", input: "radio" }[f.kind] || (/album/i.test(x.sub) ? "album" : "playlist");
       await this._choose(d, { ...(f.kind ? { kind: f.kind, meta: x.meta || "" } : {}), id: x.uri, type: x.type || "music", title, name: x.title,
-        cls, sub: f.kind === "track" ? x.sub || "" : "", img: f.img, gfx: f.gfx, showname: f.showname, ...play });
+        cls, sub: f.kind === "track" ? x.sub || "" : "", img: f.img, orig, gfx: f.gfx, showname: f.showname, ...play });
       return;
     }
     f.saving = true; f.error = null;
@@ -289,12 +326,12 @@ class SonosSelectorCard extends HTMLElement {
       return;
     }
     if (!cap) { f.saving = false; this._render(); return; }
-    await this._choose(d, { kind: "playlist", own: true, id: cap.id, type: cap.type, cls: "playlist", title, sub: "", img: f.img, gfx: f.gfx, showname: f.showname, ...play });
+    await this._choose(d, { kind: "playlist", own: true, id: cap.id, type: cap.type, cls: "playlist", title, sub: "", img: f.img, orig, gfx: f.gfx, showname: f.showname, ...play });
   }
   // Picture changes in the menu are saved right away.
   _setPicture(img) {
     const slot = this._dialog.slot, p = this._presets[slot];
-    this._store(slot, { ...p, img, gfx: img ? true : p.gfx });
+    this._store(slot, { ...p, img, orig: p.orig || p.img || null, gfx: img ? true : p.gfx });
   }
   _upload(file) {
     const d = this._dialog, fr = new FileReader();
@@ -317,8 +354,8 @@ class SonosSelectorCard extends HTMLElement {
   }
   // Something picked in HA's own media browser.
   async _pickBrowsed(it) {
-    const d = this._dialog, m = /spotify[:/]+(playlist|album|track)[:/](\w+)/.exec(it.media_content_id);
-    if (m) { this._openCapture("link", `https://open.spotify.com/${m[1]}/${m[2]}`, "browse"); return; }
+    const d = this._dialog, link = spotifyLink(it.media_content_id);
+    if (link) { this._openCapture("link", link, "browse"); return; }
     const f = (d.form = { pick: true, kind: null, from: "browse", loading: true, name: it.title, showname: true, gfx: true,
       data: { title: it.title, uri: it.media_content_id, type: it.media_content_type, cls: it.media_class } });
     d.view = "form";
@@ -332,7 +369,7 @@ class SonosSelectorCard extends HTMLElement {
     f.picking = true; f.error = null;
     this._render();
     try {
-      const r = await this._ws("picture", { playlist: f.pictureOf || "", exclude: f.arts || [] });
+      const r = await this._ws("picture", { ...(f.source || { kind: "queue" }), exclude: f.arts || [] });
       if (r.image) { f.img = r.image; f.arts = r.arts; } else f.error = "Couldn't find any covers.";
     } catch (e) { f.error = e.message || String(e); }
     f.picking = false;
@@ -372,7 +409,7 @@ class SonosSelectorCard extends HTMLElement {
         .title { font-size: 1.1em; font-weight: 500; margin: 0 4px 10px; }
         .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
         .slot { position: relative; aspect-ratio: 1; border-radius: 16px; overflow: hidden; cursor: pointer; user-select: none;
-          -webkit-user-select: none; touch-action: manipulation; display: flex; align-items: flex-end;
+          -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; display: flex; align-items: flex-end;
           background: var(--secondary-background-color); border: 2px solid transparent; box-sizing: border-box; }
         .slot:focus-visible { outline: 3px solid var(--primary-color); outline-offset: 2px; }
         .slot.active { border-color: var(--primary-color); }
@@ -381,7 +418,7 @@ class SonosSelectorCard extends HTMLElement {
         .slot.txt .lbl { align-items: center; background: none; }
         .slot.txt .lbl b { white-space: normal; font-size: 1.15em; }
         .slot.empty { align-items: center; justify-content: center; color: var(--secondary-text-color); border: 2px dashed var(--divider-color); }
-        .slot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .slot img { pointer-events: none; -webkit-user-drag: none; -webkit-touch-callout: none; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
         .lbl { position: relative; width: 100%; padding: 8px; box-sizing: border-box; display: flex; flex-direction: column; }
         .slot:not(.empty) .lbl { background: linear-gradient(transparent, rgba(0,0,0,.75)); color: #fff; }
         .slot.empty .lbl { align-items: center; }
@@ -390,11 +427,11 @@ class SonosSelectorCard extends HTMLElement {
         .slot.wait::after { content: ""; position: absolute; inset: 0; margin: auto; width: 44px; height: 44px; border-radius: 50%; box-sizing: border-box;
           border: 4px solid rgba(255,255,255,.35); border-top-color: #fff; background: rgba(0,0,0,.35); animation: spin .8s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
-        .np { display: flex; align-items: baseline; gap: 10px; margin: 14px 4px 0; min-height: 1.4em; }
+        .np { display: flex; align-items: baseline; gap: 10px; margin: 0 4px; min-height: 1.4em; }
         .np .tt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .95em; }
         .np .tt span, .np .cnt { color: var(--secondary-text-color); }
         .np .cnt { flex: none; font-size: .85em; font-variant-numeric: tabular-nums; }
-        .ctl { display: flex; align-items: center; gap: 6px; margin-top: 8px; padding: 0 4px; }
+        .ctl { display: flex; align-items: center; gap: 6px; margin: 8px 0 14px; padding: 0 4px; }
         .ctl button { border: none; border-radius: 50%; cursor: pointer; flex: none; padding: 0; display: flex; align-items: center; justify-content: center;
           -webkit-tap-highlight-color: transparent; transition: transform .12s, background .2s; }
         .ctl button:active { transform: scale(.92); }
@@ -434,7 +471,7 @@ class SonosSelectorCard extends HTMLElement {
         .tog input:checked { background: var(--switch-checked-track-color, var(--primary-color)); }
         .tog input:checked::before { transform: translateX(20px); }
         .tog input:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
-        .mid { align-self: center; }
+        .picbtns { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
         .paste { display: flex; gap: 8px; }
         .paste input { flex: 1; min-width: 0; padding: 12px; border-radius: 8px; border: 1px solid var(--divider-color); background: transparent; color: var(--primary-text-color); font: inherit; }
         .grp { display: flex; flex-direction: column; gap: 8px; }
@@ -471,7 +508,6 @@ class SonosSelectorCard extends HTMLElement {
       </style>
       <ha-card>
         ${this._config.title ? `<div class="title">${esc(this._config.title)}</div>` : ""}
-        <div class="grid">${btns}</div>
         <div class="np">
           <div class="tt">${live && at.media_title ? `${esc(at.media_title)}${at.media_artist ? ` <span>· ${esc(at.media_artist)}</span>` : ""}` : ""}</div>
           ${live && inQueue ? `<div class="cnt" title="Track ${at.queue_position} of ${at.queue_size}">${at.queue_position}/${at.queue_size}</div>` : ""}
@@ -481,6 +517,7 @@ class SonosSelectorCard extends HTMLElement {
           <button class="nx" id="nx" title="Next track" aria-label="Next track" ${live && (inQueue || at.media_duration) ? "" : "disabled"}>${icon(ICONS.next, 28)}</button>
           <div class="vol">${icon(ICONS.vol, 20)}<input id="vol" type="range" min="0" max="100" value="${vol}" style="--v:${vol}%" aria-label="Volume"></div>
         </div>
+        <div class="grid">${btns}</div>
         ${this._err ? `<div class="msg err">${esc(this._err)}</div>` : ""}
       </ha-card>
       ${this._dialog ? this._dialogHtml() : ""}`;
@@ -524,7 +561,9 @@ class SonosSelectorCard extends HTMLElement {
     const sub = f.data?.count ? `${f.data.count} track${f.data.count === 1 ? "" : "s"}` : f.data?.sub || f.sub;
     return `<div class="sec">
       ${f.img ? `<img class="cover" src="${esc(f.img)}" alt="">` : `<div class="cover">${icon(kindIcon(f.kind, "", f.name), 64)}</div>`}
-      ${f.kind === "playlist" ? `<button class="b mid" id="newpic" ${f.picking || f.saving ? "disabled" : ""}>${f.picking ? "Finding covers…" : "Select another picture"}</button>` : ""}
+      ${isList(f.kind, f.id || f.data?.uri) || (f.orig && f.orig !== f.img) ? `<div class="picbtns">
+        ${isList(f.kind, f.id || f.data?.uri) ? `<button class="b" id="newpic" ${f.picking || f.saving ? "disabled" : ""}>Generate new</button>` : ""}
+        <button class="b" id="origpic" ${f.picking || f.saving || (f.orig ? f.orig === f.img : !spotifyLink(f.source?.ref)) ? "disabled" : ""}>Restore original</button></div>` : ""}
       ${f.picking ? `<div class="bar"></div>` : ""}
       ${sub ? `<div class="hint center">${esc(sub)}</div>` : ""}
       <label class="fld"><span class="hint">Name</span><input type="text" id="lbl" value="${esc(f.name)}" autocomplete="off"></label>
@@ -612,7 +651,9 @@ class SonosSelectorCard extends HTMLElement {
         else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); tap(); }
       });
       ["pointerleave", "pointercancel"].forEach((ev) => el.addEventListener(ev, end));
-      el.addEventListener("contextmenu", (e) => e.preventDefault());
+      // Android's own long press (about 500 ms, with a vibration) cancels the pointer before our timer
+      // fires, so open the dialog on that too. A right click on a PC also ends up here.
+      el.addEventListener("contextmenu", (e) => { e.preventDefault(); end(); if (!this._dialog) this._openDialog(i); });
     });
     r.getElementById("pp").addEventListener("click", () =>
       this._hass.callService("media_player", "media_play_pause", { entity_id: this._config.entity }));
@@ -670,6 +711,7 @@ class SonosSelectorCard extends HTMLElement {
     on("save", () => this._saveForm());
     on("cancel", () => { const to = d.form.from; if (to === "browse") { d.view = to; d.form = null; this._render(); } else this._setView(to); });
     on("newpic", () => this._newPicture());
+    on("origpic", () => this._originalPicture());
     // HA's media browser
     on("back", () => { if (d.stack.length) { d.stack.pop(); this._browse(); } else this._setView(d.view === "browse" ? "library" : "menu"); });
     r.querySelectorAll(".row[data-k]").forEach((row) => {

@@ -10,7 +10,9 @@ import io
 import random
 import re
 import threading
-from urllib.parse import urljoin
+from types import SimpleNamespace
+from urllib.parse import unquote, urljoin
+from uuid import uuid4
 from xml.etree import ElementTree
 
 import requests
@@ -21,9 +23,9 @@ except ImportError:  # imported as a flat module when testing without HA
     from const import PLAYLIST_PREFIX
 
 SIZE = 300
-BATCH = 16  # most tracks Sonos accepts in one AddMultipleURIsToQueue call
+HEAD_START = 10  # tracks to shuffle before the music starts; about 30 ms each
 
-# Which play request is the latest per speaker, so an older one stops filling the queue.
+# Which play request is the latest per speaker, so an older one stops shuffling the queue.
 _latest: dict[str, int] = defaultdict(int)
 _locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
 
@@ -118,18 +120,60 @@ def _pick_arts(tracks: list, exclude: list[str] = (), shuffled: bool = False) ->
     return arts[:4]
 
 
-def _saved_playlist(c, title: str):
+def _saved_playlist(c, ref: str):
+    """Find a Sonos playlist by title, or by id ("SQ:3")."""
     for p in c.get_sonos_playlists(complete_result=True):
-        if p.title == title:
+        if ref in (p.title, p.item_id):
             return p
-    raise ValueError(f'The Sonos playlist "{title}" no longer exists.')
+    raise ValueError(f'The Sonos playlist "{ref}" no longer exists.')
 
 
-def picture(ip: str, playlist: str, exclude: list[str]) -> dict:
-    """Another random collage, from a saved Sonos playlist or (no name) the current queue."""
+def _link_source(link: str) -> tuple[str, str]:
+    """The uri and metadata SoCo would queue for a Spotify link."""
+    from soco.plugins.sharelink import ShareLinkPlugin
+
+    sent: dict = {}
+
+    def record(args, **_):
+        sent.update(args)
+        return {"FirstTrackNumberEnqueued": 1}
+
+    recorder = SimpleNamespace(avTransport=SimpleNamespace(AddURIToQueue=record))
+    ShareLinkPlugin(recorder).add_share_link_to_queue(link)
+    return sent["EnqueuedURI"], sent["EnqueuedURIMetaData"]
+
+
+def _expand(c, uri: str, meta: str) -> list:
+    """Tracks of a music service playlist or album.
+
+    Only Sonos can list them, so load it into a temporary playlist; the queue isn't touched.
+    """
+    temp = c.create_sonos_playlist(f"{PLAYLIST_PREFIX}temp {uuid4().hex[:8]}")
+    try:
+        c.avTransport.AddURIToSavedQueue(
+            [
+                ("InstanceID", 0),
+                ("UpdateID", 0),
+                ("ObjectID", temp.item_id),
+                ("EnqueuedURI", uri),
+                ("EnqueuedURIMetaData", meta),
+                ("AddAtIndex", 4294967295),
+            ]
+        )
+        return _tracks(c, temp)
+    finally:
+        c.remove_sonos_playlist(temp)
+
+
+def picture(ip: str, kind: str, ref: str, meta: str, exclude: list[str]) -> dict:
+    """Another random collage, from the current queue or from a preset's tracks."""
     c = _coordinator(ip)
-    if playlist:
-        tracks = _tracks(c, _saved_playlist(c, playlist))
+    if kind == "playlist":
+        tracks = _tracks(c, _saved_playlist(c, ref))
+    elif kind == "container":
+        tracks = _expand(c, ref, meta)
+    elif kind == "link":
+        tracks = _expand(c, *_link_source(spotify_link(ref)))
     elif _media(c)[0] == "playlist":
         tracks = _queue(c)
     else:
@@ -228,12 +272,13 @@ def preview(ip: str, kind: str, name_hint: str, ref: str = "") -> dict:
             "image": build_image(c.ip_address, [getattr(fav, "album_art_uri", None)]),
         }
     if kind == "saved":
-        tracks = _tracks(c, _saved_playlist(c, ref))
+        playlist = _saved_playlist(c, ref)
+        tracks = _tracks(c, playlist)
         arts = _pick_arts(tracks)
         return {
             "kind": "playlist",
-            "title": ref,
-            "uri": ref,
+            "title": playlist.title,
+            "uri": playlist.title,
             "count": len(tracks),
             "arts": arts,
             "image": build_image(c.ip_address, arts),
@@ -326,15 +371,27 @@ def _uri(item) -> str:
     return item.resources[0].uri if item.resources else ""
 
 
-def _fill(c, token: int, tracks: list, size: int) -> None:
-    """Append the rest of a shuffled playlist, unless something else took over the queue."""
-    for i in range(0, len(tracks), BATCH):
-        batch = tracks[i : i + BATCH]
+def _move(c, source: int, target: int) -> None:
+    """Move one queue track (0-based) up to an earlier place."""
+    if source != target:
+        c.avTransport.ReorderTracksInQueue(
+            [
+                ("InstanceID", 0),
+                ("StartingIndex", source + 1),
+                ("NumberOfTracks", 1),
+                ("InsertBefore", target + 1),
+                ("UpdateID", 0),
+            ]
+        )
+
+
+def _shuffle_rest(c, token: int, size: int) -> None:
+    """Shuffle the queue behind the head start, unless something else took over the queue."""
+    for i in range(HEAD_START, size - 1):
         with _locks[c.uid]:
-            if _latest[c.uid] != token or c.queue_size != size:
+            if _latest[c.uid] != token or (i % 5 == 0 and c.queue_size != size):
                 return
-            c.add_multiple_to_queue(batch)
-        size += len(batch)
+            _move(c, random.randrange(i, size), i)
 
 
 def _add_uri(c, uri: str, meta: str) -> None:
@@ -350,26 +407,24 @@ def _add_uri(c, uri: str, meta: str) -> None:
 
 
 def play(ip: str, kind: str, ref: str, meta: str, shuffle: bool, repeat: bool):
-    """Play a preset. Returns (track uris, function that queues the rest or None).
+    """Play a preset. Returns (track uris, function that shuffles the rest or None).
 
     Kinds: playlist (saved Sonos playlist, ref is its title), container (album or playlist of
     a music service), link (Spotify link), track, and radio/input (played without a queue).
 
-    Shuffle: the tracks are queued in random order and played straight through, because with
+    Shuffle: the queue itself is put in random order and played straight through, because with
     Sonos' own shuffle the queue position jumps around instead of counting 1, 2, 3...
+    The tracks are moved, not queued one by one: that loses the music service account and
+    then Sonos can't play them.
     """
     c = _coordinator(ip)
-    tracks: list = []
     if kind == "playlist":
-        item = _saved_playlist(c, ref)
-        tracks = _tracks(c, item)
-        if not tracks:
-            raise ValueError(f'The Sonos playlist "{ref}" is empty.')
-        add = partial(c.add_to_queue, item)
+        add = partial(c.add_to_queue, _saved_playlist(c, ref))
     elif kind == "link":
-        from soco.plugins.sharelink import ShareLinkPlugin
-
-        add = partial(ShareLinkPlugin(c).add_share_link_to_queue, spotify_link(ref))
+        add = partial(_add_uri, c, *_link_source(spotify_link(ref)))
+    elif kind == "track" and (m := re.search(r"spotify:track:(\w+)", unquote(ref))):
+        # The metadata of a playing track has no account either; a link does.
+        add = partial(_add_uri, c, *_link_source(f"https://open.spotify.com/track/{m[1]}"))
     else:
         add = partial(_add_uri, c, ref, meta)
 
@@ -380,32 +435,21 @@ def play(ip: str, kind: str, ref: str, meta: str, shuffle: bool, repeat: bool):
             c.play_uri(ref, meta)
             return [ref], None
         c.clear_queue()
-        if not tracks:  # only Sonos can expand these: queue them once to read the tracks
-            add()
-            tracks = _queue(c)
-            if not tracks:
-                raise ValueError("Sonos couldn't load any tracks from it.")
-            if shuffle and len(tracks) > 1:
-                c.clear_queue()
-        elif not shuffle:
-            add()
-        uris = [_uri(t) for t in tracks]
-        shuffle = shuffle and len(tracks) > 1
+        add()
+        uris = [_uri(t) for t in _queue(c)]
+        size = len(uris)
+        if not size:
+            raise ValueError("Sonos couldn't load any tracks from it.")
+        mode = "REPEAT_ALL" if repeat else "NORMAL"
         if shuffle:
-            random.shuffle(tracks)
             try:
-                c.add_multiple_to_queue(tracks[:BATCH])
-            except Exception:  # noqa: BLE001 - e.g. a service refusing it: use Sonos' shuffle
-                c.clear_queue()
-                add()
-                _start(c, "SHUFFLE" if repeat else "SHUFFLE_NOREPEAT")
-                return uris, None
-        elif c.queue_size == 0:
-            add()
-        _start(c, "REPEAT_ALL" if repeat else "NORMAL")
-        size = c.queue_size
-    rest = tracks[BATCH:] if shuffle else []
-    return uris, partial(_fill, c, token, rest, size) if rest else None
+                for i in range(min(HEAD_START, size - 1)):
+                    _move(c, random.randrange(i, size), i)
+            except Exception:  # noqa: BLE001 - use Sonos' own shuffle instead
+                mode = "SHUFFLE" if repeat else "SHUFFLE_NOREPEAT"
+        _start(c, mode)
+    more = shuffle and not mode.startswith("SHUFFLE") and size - 1 > HEAD_START
+    return uris, partial(_shuffle_rest, c, token, size) if more else None
 
 
 def remove(ip: str, playlist: str) -> bool:
