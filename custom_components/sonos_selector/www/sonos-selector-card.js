@@ -1,5 +1,6 @@
-/* Sonos Selector card: 4 preset buttons + play/pause + volume for one Sonos player. */
+/* Sonos Selector card: preset buttons in a free layout + play/pause + volume for one Sonos player. */
 const ICONS = {
+  resize: "M22 22h-2v-2h2v2zm0-4h-2v-2h2v2zm-4 4h-2v-2h2v2zm0-4h-2v-2h2v2zm-4 4h-2v-2h2v2zm8-8h-2v-2h2v2z",
   play: "M8 5v14l11-7z",
   pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
   back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
@@ -26,6 +27,8 @@ const kindIcon = (cls, type, title) => {
 // Presets captured by v0.6 have no kind; anything else without one was picked from the library.
 const kindOf = (p) => p.kind || (p.own ? "playlist" : null);
 // Kinds with several tracks, so shuffle and repeat make sense.
+// Home Assistant may add the program: "DR P4 • Natradio".
+const station = (channel) => (channel || "").split(" • ")[0];
 const isList = (kind, id) => ["playlist", "container"].includes(kind) || (kind === "link" && !/\/(track|episode)\//.test(id || ""));
 // Spotify link for an id such as spotify:playlist:x or x-rincon-cpcontainer:...spotify%3aplaylist%3ax
 const spotifyLink = (id) => {
@@ -36,17 +39,84 @@ const spotifyLink = (id) => {
 };
 // Folders in HA's media browser that have no music for Sonos.
 const NO_MUSIC = /^media-source:\/\/(ai_task|camera|image|image_upload|shelly|tts)\b/;
-const SLOTS = 4;
 const LONG_MS = 600;
+
+// ---- layout: buttons {id, x, y, w, h, p: preset or null} that always fill a 4x4 grid ----
+const N = 4, GAP = 10;
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const hits = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+const inGrid = (b) => b.x >= 0 && b.y >= 0 && b.w >= 1 && b.h >= 1 && b.x + b.w <= N && b.y + b.h <= N;
+const area = (b) => b.w * b.h;
+// Free places for b, nearest first.
+const places = (b, taken) => {
+  const out = [];
+  for (let y = 0; y + b.h <= N; y++) for (let x = 0; x + b.w <= N; x++) {
+    const c = { ...b, x, y };
+    if (!taken.some((t) => hits(t, c))) out.push(c);
+  }
+  const far = (c) => (c.x - b.x) ** 2 + (c.y - b.y) ** 2;
+  return out.sort((a, c) => far(a) - far(c));
+};
+// Fill the holes with small empty buttons.
+const fill = (list) => {
+  const out = [...list];
+  let n = Math.max(0, ...list.map((b) => parseInt(b.id.slice(1), 10) || 0));
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const c = { x, y, w: 1, h: 1 };
+    if (!out.some((b) => hits(b, c))) out.push({ id: "b" + ++n, ...c, p: null });
+  }
+  return out.sort((a, b) => a.y - b.y || a.x - b.x);
+};
+// Put button id at rect; the others make room. Buttons with something on them are never dropped
+// or resized: null means there is no room. Empty ones count as free space.
+const arrange = (all, id, rect) => {
+  const me = { ...all.find((b) => b.id === id), ...rect };
+  const others = all.filter((b) => b.id !== id), full = others.filter((b) => b.p);
+  const bySize = (a, b) => area(b) - area(a);
+  let steps = 3000;
+  const pack = (todo, done) => {
+    if (!todo.length) return done;
+    for (const c of places(todo[0], done)) {
+      if (--steps < 0) return null;
+      const got = pack(todo.slice(1), [...done, c]);
+      if (got) return got;
+    }
+    return null;
+  };
+  // First move only what is in the way, then try rearranging everything.
+  let out = pack(full.filter((b) => hits(b, me)).sort(bySize), [me, ...full.filter((b) => !hits(b, me))]);
+  steps = 3000;
+  out = out || pack([...full].sort(bySize), [me]);
+  if (!out) return null;
+  const empty = others.filter((b) => !b.p), stay = empty.filter((b) => !out.some((t) => hits(t, b)));
+  out = [...out, ...stay];
+  empty.filter((b) => !stay.includes(b)).sort(bySize).forEach((b) => { const c = places(b, out)[0]; if (c) out.push(c); });
+  return fill(out);
+};
+const BIG = [[0, 0], [2, 0], [0, 2], [2, 2]];
+// Up to v0.10 the card stored just a list of 4 presets.
+const fromOld = (v) => (Array.isArray(v) ? BIG.map(([x, y], i) => ({ id: "b" + (i + 1), x, y, w: 2, h: 2, p: v[i] || null })) : null);
+const readButtons = (v) => {
+  if (!Array.isArray(v?.buttons)) return null;
+  const ok = [];
+  v.buttons.forEach((b) => { if (b?.id && inGrid(b) && !ok.some((o) => o.id === b.id || hits(o, b))) ok.push(b); });
+  return fill(ok);
+};
+const pos = (b) => { // the grid is square, so percentages work both ways
+  const at = (n) => `calc((100% + ${GAP}px) * ${n / N})`, len = (n) => `calc((100% + ${GAP}px) * ${n / N} - ${GAP}px)`;
+  return { left: at(b.x), top: at(b.y), width: len(b.w), height: len(b.h) };
+};
 
 class SonosSelectorCard extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this._presets = Array(SLOTS).fill(null);
+    this._buttons = fromOld([]);
     this._loaded = false;
-    this._dialog = null; // {slot, view: menu|form|browse, now, form, stack, items, loading, error}
+    this._dialog = null; // {slot: button id, view: menu|form|browse, now, form, stack, items, loading, error}
     this._drag = false;
+    this._arranging = false; // moving and resizing buttons
+    this._onSaved = (e) => { if (e.detail.from !== this && this._hass && e.detail.key === this._key) this._loadPresets(); };
     this._storeN = 0;
     this._saving = Promise.resolve();
   }
@@ -59,7 +129,7 @@ class SonosSelectorCard extends HTMLElement {
   setConfig(config) {
     if (!config.entity) throw new Error("Set 'entity' to a media_player");
     if (this._config && this._config.entity !== config.entity) {
-      this._presets = Array(SLOTS).fill(null); // never show or save another speaker's presets
+      this._buttons = fromOld([]); // never show or save another speaker's presets
       this._dialog = null;
       this._err = null;
     }
@@ -68,8 +138,8 @@ class SonosSelectorCard extends HTMLElement {
     this._shown = this._playingKey = undefined;
     this._activeId = null;
   }
-  connectedCallback() { this._loaded = false; } // pick up changes made on other devices
-  disconnectedCallback() { this._drag = this._pressing = false; }
+  connectedCallback() { this._loaded = false; window.addEventListener("sonos-selector-saved", this._onSaved); } // pick up changes made on other devices
+  disconnectedCallback() { this._drag = this._pressing = false; window.removeEventListener("sonos-selector-saved", this._onSaved); }
   getCardSize() { return 5; }
 
   set hass(hass) {
@@ -81,53 +151,75 @@ class SonosSelectorCard extends HTMLElement {
     if (!this._drag && !this._pressing && !this._dialog && (!this._shown || this._shown !== this._state)) this._render();
   }
 
-  get _key() { return "sonos_selector_" + this._config.entity.replace(/\W/g, "_"); }
+  get _key() { return "sonos_selector2_" + this._config.entity.replace(/\W/g, "_"); }
   get _state() { return this._hass.states[this._config.entity]; }
 
+  _b(id) { return this._buttons.find((b) => b.id === id); }
+  _p(id) { return this._b(id)?.p || null; }
+
   async _fetchPresets(key) {
-    const r = await this._hass.callWS({ type: "frontend/get_user_data", key });
-    return Array.isArray(r?.value) ? Array.from({ length: SLOTS }, (_, i) => r.value[i] || null) : null;
+    const get = async (k) => (await this._hass.callWS({ type: "frontend/get_user_data", key: k }))?.value;
+    return readButtons(await get(key)) || fromOld(await get(this._oldKey(key)));
   }
+  _oldKey(key) { return key.replace("sonos_selector2_", "sonos_selector_"); }
   async _loadPresets() {
     const key = this._key, n = this._storeN;
-    let presets = null;
-    try { presets = await this._fetchPresets(key); } catch (e) {
-      try { presets = JSON.parse(localStorage.getItem(key)); } catch (_) {}
+    let buttons = null;
+    try { buttons = await this._fetchPresets(key); } catch (e) {
+      const get = (k) => JSON.parse(localStorage.getItem(k));
+      try { buttons = readButtons(get(key)) || fromOld(get(this._oldKey(key))); } catch (_) {}
     }
     if (key !== this._key || n !== this._storeN) return; // entity changed or a preset was saved meanwhile
-    if (presets) this._presets = presets;
+    if (buttons && !this._drag) this._buttons = buttons;
     if (!this._drag && !this._pressing && !this._dialog) this._render();
   }
+  _store(id, p) {
+    return this._change((all) => {
+      // Another device may have rearranged the empty buttons away; any other empty one will do.
+      const b = all.find((x) => x.id === id) || (p && all.find((x) => !x.p));
+      if (!b && p) throw new Error("the buttons were changed on another device. Please try again.");
+      return all.map((x) => (x === b ? { ...x, p } : x));
+    });
+  }
+  // Only positions and sizes come from the new layout; what is on the buttons follows their id.
+  _storeLayout(layout) {
+    return this._change((all) => {
+      if (all.some((b) => b.p && !layout.some((x) => x.id === b.id))) throw new Error("the buttons were changed on another device. Please try again.");
+      return layout.map((x) => ({ ...x, p: all.find((b) => b.id === x.id)?.p || null }));
+    });
+  }
   // Saves are queued so two quick changes can't overwrite each other.
-  _store(slot, p) {
+  _change(fn) {
     const key = this._key, entity = this._config.entity, n = ++this._storeN;
-    this._presets = this._presets.map((x, i) => (i === slot ? p : x));
+    this._buttons = fn(this._buttons);
     this._err = null;
     this._render();
-    const local = this._presets;
-    return (this._saving = this._saving.then(() => this._save(key, entity, slot, p, local, n)));
+    const local = this._buttons;
+    return (this._saving = this._saving.then(() => this._save(key, entity, fn, local, n)));
   }
-  async _save(key, entity, slot, p, local, n) {
-    let all = local, old;
+  async _save(key, entity, fn, local, n) {
+    let all = local, latest = null;
     try {
-      // Start from what HA has now: another device may have changed the other slots.
-      const latest = await this._fetchPresets(key);
-      if (latest) { old = latest[slot]; all = latest.map((x, i) => (i === slot ? p : x)); }
-      await this._hass.callWS({ type: "frontend/set_user_data", key, value: all });
+      // Start from what HA has now: another device may have changed the other buttons.
+      latest = await this._fetchPresets(key);
+      if (latest) all = fn(latest);
+      await this._hass.callWS({ type: "frontend/set_user_data", key, value: { buttons: all } });
     } catch (e) {
       if (key === this._key) {
+        if (latest && n === this._storeN && !this._drag) this._buttons = latest; // show what is really stored
         this._err = "Couldn't save the button to Home Assistant: " + (e.message || e);
-        if (this._dialog?.view !== "form") this._render();
+        if (this._dialog?.view !== "form" && !this._drag) this._render();
       }
       return;
     }
-    try { localStorage.setItem(key, JSON.stringify(all)); } catch (_) {}
-    if (key === this._key && n === this._storeN) {
-      this._presets = all;
-      if (!this._dialog && !this._drag && !this._pressing) this._render();
+    try { localStorage.setItem(key, JSON.stringify({ buttons: all })); } catch (_) {}
+    if (key === this._key && n === this._storeN && !this._drag) {
+      this._buttons = all;
+      if (!this._dialog && !this._pressing) this._render();
     }
+    window.dispatchEvent(new CustomEvent("sonos-selector-saved", { detail: { key, from: this } }));
     // The new preset is safely stored, so the playlist captured for the old one can go.
-    if (old?.own && !all.some((x) => x?.id === old.id)) this._removePlaylist(entity, old.id);
+    (latest || []).forEach(({ p }) => { if (p?.own && !all.some((b) => b.p?.id === p.id)) this._removePlaylist(entity, p.id); });
   }
   async _removePlaylist(entity, id) {
     try { await this._hass.callWS({ type: "sonos_selector/remove", entity_id: entity, playlist: id }); }
@@ -136,6 +228,34 @@ class SonosSelectorCard extends HTMLElement {
 
   _ws(cmd, data = {}, entity = this._config.entity) {
     return this._hass.callWS({ type: "sonos_selector/" + cmd, entity_id: entity, ...data });
+  }
+  // For commands that take a while: resolves like _ws, and calls onProgress with 0..1 on the way.
+  _wsProgress(cmd, data, onProgress) {
+    const conn = this._hass.connection;
+    return new Promise((resolve, reject) => {
+      const lost = () => finish(reject, new Error("Lost the connection to Home Assistant."));
+      let sub;
+      const finish = (how, value) => {
+        conn.removeEventListener("disconnected", lost);
+        sub?.then((off) => off()).catch(() => {});
+        how(value);
+      };
+      conn.addEventListener("disconnected", lost);
+      sub = conn.subscribeMessage((e) => {
+        if ("result" in e) setTimeout(() => finish(resolve, e.result));
+        else if (e.error) setTimeout(() => finish(reject, new Error(e.error)));
+        else onProgress(e.progress);
+      }, { type: "sonos_selector/" + cmd, entity_id: this._config.entity, progress: true, ...data }, { resubscribe: false });
+      sub.catch((e) => finish(reject, e));
+    });
+  }
+  _formWs(f, cmd, data) {
+    f.progress = 0;
+    return this._wsProgress(cmd, data, (v) => {
+      f.progress = Math.max(f.progress, v);
+      const el = this._dialog?.form === f && this.shadowRoot.querySelector(".prog i");
+      if (el) { el.style.width = f.progress * 100 + "%"; el.parentElement.setAttribute("aria-valuenow", Math.round(f.progress * 100)); }
+    });
   }
   async _play(p, slot) {
     const kind = kindOf(p);
@@ -173,7 +293,7 @@ class SonosSelectorCard extends HTMLElement {
     if (!p || !a || this._state.state !== "playing") return false;
     if (this._activeId) return p.id === this._activeId;
     if (a.media_content_id === p.id || (!!a.media_playlist && a.media_playlist === p.id)) return true;
-    if (kindOf(p) === "radio") return !!a.media_channel && a.media_channel === p.name;
+    if (kindOf(p) === "radio") return !!a.media_channel && [a.media_channel, station(a.media_channel)].includes(p.name);
     return !p.own && !!a.media_playlist && a.media_playlist === p.name;
   }
 
@@ -255,9 +375,9 @@ class SonosSelectorCard extends HTMLElement {
     const d = this._dialog, f = d.form;
     f.error = null;
     if (!f.orig) {
-      f.picking = true;
+      f.picking = true; f.progress = 0;
       this._render();
-      try { f.orig = (await this._ws("preview", { kind: "link", ref: spotifyLink(f.source?.ref) })).image; }
+      try { f.orig = (await this._formWs(f, "preview", { kind: "link", ref: spotifyLink(f.source?.ref) })).image; }
       catch (e) { f.error = e.message || String(e); }
       f.picking = false;
     }
@@ -270,10 +390,10 @@ class SonosSelectorCard extends HTMLElement {
     const f = (d.form = { kind, from, pick: !!ref, loading: true, name: "", showname: true, shuffle: true, repeat: true, gfx: true });
     d.view = "form";
     this._render();
-    const active = this._presets.find((p) => p && this._isActive(p));
+    const active = this._buttons.map((b) => b.p).find((p) => p && this._isActive(p));
     const hint = kind === "playlist" ? a.media_playlist || active?.title : kind === "track" ? a.media_title : a.media_channel || a.source;
     try {
-      f.data = await this._ws("preview", { kind, name: hint || "", ref });
+      f.data = await this._formWs(f, "preview", { kind, name: hint || "", ref });
       f.kind = f.data.kind;
       f.name = f.data.title;
       f.arts = f.data.arts;
@@ -284,7 +404,7 @@ class SonosSelectorCard extends HTMLElement {
     if (this._dialog === d && d.form === f) this._render();
   }
   async _openEdit() {
-    const d = this._dialog, p = this._presets[d.slot], kind = kindOf(p);
+    const d = this._dialog, p = this._p(d.slot), kind = kindOf(p);
     const f = (d.form = { edit: true, from: "menu", kind, id: p.id, name: p.title, img: p.img, orig: p.orig || p.img, sub: p.sub,
       shuffle: p.shuffle !== false, repeat: p.repeat !== false, gfx: p.gfx !== false, showname: p.showname !== false,
       source: { kind, ref: p.id, meta: p.meta || "" } });
@@ -296,7 +416,7 @@ class SonosSelectorCard extends HTMLElement {
     f.loading = true;
     this._render();
     try {
-      const x = await this._ws("preview", { kind: old[0], ref: old[1] });
+      const x = await this._formWs(f, "preview", { kind: old[0], ref: old[1] });
       f.upgrade = { kind: x.kind, id: x.uri, meta: x.meta || "", type: "music", name: x.title };
       f.kind = x.kind; f.id = x.uri;
       f.source = { kind: x.kind, ref: x.uri, meta: x.meta || "" };
@@ -310,7 +430,7 @@ class SonosSelectorCard extends HTMLElement {
     const d = this._dialog, f = d.form, entity = this._config.entity;
     if (f.saving || f.loading || f.picking || !f.name.trim()) return;
     const title = f.name.trim(), orig = f.orig && f.orig !== f.img ? f.orig : null, play = isList(f.kind, f.id || f.data?.uri) ? { shuffle: f.shuffle, repeat: f.repeat } : {};
-    if (f.edit) { await this._choose(d, { ...this._presets[d.slot], ...f.upgrade, title, img: f.img, orig, gfx: f.gfx, showname: f.showname, ...play }); return; }
+    if (f.edit) { await this._choose(d, { ...this._p(d.slot), ...f.upgrade, title, img: f.img, orig, gfx: f.gfx, showname: f.showname, ...play }); return; }
     if (f.pick || f.kind !== "playlist") {
       const x = f.data, cls = x.cls || { radio: "radio", track: "track", input: "radio" }[f.kind] || (/album/i.test(x.sub) ? "album" : "playlist");
       await this._choose(d, { ...(f.kind ? { kind: f.kind, meta: x.meta || "" } : {}), id: x.uri, type: x.type || "music", title, name: x.title,
@@ -330,7 +450,7 @@ class SonosSelectorCard extends HTMLElement {
   }
   // Picture changes in the menu are saved right away.
   _setPicture(img) {
-    const slot = this._dialog.slot, p = this._presets[slot];
+    const slot = this._dialog.slot, p = this._p(slot);
     this._store(slot, { ...p, img, orig: p.orig || p.img || null, gfx: img ? true : p.gfx });
   }
   _upload(file) {
@@ -366,10 +486,10 @@ class SonosSelectorCard extends HTMLElement {
   }
   async _newPicture() {
     const d = this._dialog, f = d.form;
-    f.picking = true; f.error = null;
+    f.picking = true; f.progress = 0; f.error = null;
     this._render();
     try {
-      const r = await this._ws("picture", { ...(f.source || { kind: "queue" }), exclude: f.arts || [] });
+      const r = await this._formWs(f, "picture", { ...(f.source || { kind: "queue" }), exclude: f.arts || [] });
       if (r.image) { f.img = r.image; f.arts = r.arts; } else f.error = "Couldn't find any covers.";
     } catch (e) { f.error = e.message || String(e); }
     f.picking = false;
@@ -382,20 +502,43 @@ class SonosSelectorCard extends HTMLElement {
     } catch (_) { return null; }
   }
   // ---- render ----
+  // How a button looks; the dialog uses the same for its preview.
+  _look(p, b) { return `${p ? "" : "empty"} ${p && p.gfx === false ? "txt" : ""} ${Math.min(b.w, b.h) === 1 ? "small" : ""}`; }
+  _face(p) {
+    if (!p) return `<div class="lbl">${icon(ICONS.plus, 32)}<span>Hold to set</span></div>`;
+    const pic = p.gfx !== false, name = p.showname !== false || !pic;
+    return (pic ? (p.img ? `<img src="${esc(p.img)}" alt="" draggable="false">` : `<div class="bigic ${name ? "" : "mid"}">${icon(kindIcon(p.cls, p.type, p.title), 64)}</div>`) : "")
+      + (name ? `<div class="lbl"><b>${esc(p.title)}</b>${p.sub ? `<span>${esc(p.sub)}</span>` : ""}</div>` : "");
+  }
+  _previewHtml() {
+    const f = this._dialog.form, b = this._b(this._dialog.slot) || { w: 2, h: 2 }, k = 160 / Math.max(b.w, b.h);
+    const p = { title: f.name.trim(), img: f.img, gfx: f.gfx, showname: f.showname, cls: f.edit ? this._p(this._dialog.slot)?.cls : f.data?.cls, type: f.kind,
+      sub: f.edit ? f.sub : f.kind === "track" ? f.data?.sub : "" };
+    return `<div class="slot prev ${this._look(p, b)}" id="prev" aria-hidden="true" style="width:${b.w * k}px;height:${b.h * k}px">${this._face(p)}</div>`;
+  }
+  _updatePreview() { const el = this.shadowRoot.getElementById("prev"); if (el) el.outerHTML = this._previewHtml(); }
   _render() {
     if (!this._hass || !this._config) return;
     const s = this._state;
     if (!s) { this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px">Entity not found: ${esc(this._config.entity)}</div></ha-card>`; return; }
     const playing = s.state === "playing";
     const vol = Math.round((s.attributes.volume_level || 0) * 100);
-    const at = s.attributes, inQueue = at.queue_position > 0 && at.queue_size > 0;
+    const at = s.attributes, inQueue = at.queue_position > 0 && at.queue_size > 0 && !at.media_channel;
     const live = playing || s.state === "paused";
-    const btns = this._presets.map((p, i) => `
-      <div class="slot ${p ? "" : "empty"} ${p && p.gfx === false ? "txt" : ""} ${this._isActive(p) ? "active" : ""} ${this._starting === i ? "wait" : ""}" data-i="${i}"
-        role="button" tabindex="0" aria-label="${esc(p ? p.title : `Empty button ${i + 1}`)}" title="${p ? "" : "Hold to set"}">
-        ${p && p.gfx !== false ? (p.img ? `<img src="${esc(p.img)}" alt="">` : `<div class="bigic">${icon(kindIcon(p.cls, p.type, p.title), 64)}</div>`) : ""}
-        ${p && p.showname === false && p.gfx !== false ? "" : `<div class="lbl">${p ? `<b>${esc(p.title)}</b><span>${esc(p.sub)}</span>` : icon(ICONS.plus, 32) + "<span>Hold to set</span>"}</div>`}
-      </div>`).join("");
+    const moving = this._arranging;
+    const btns = this._buttons.map(({ p, ...b }) => {
+      const css = Object.entries(pos(b)).map(([k, v]) => `${k}:${v}`).join(";"), name = p ? p.title : "Empty button";
+      return `<div class="slot ${this._look(p, b)} ${this._isActive(p) ? "active" : ""} ${this._starting === b.id ? "wait" : ""}" data-i="${b.id}" style="${css}"
+        role="button" tabindex="0" aria-label="${esc(moving ? `${name}, column ${b.x + 1}, row ${b.y + 1}, ${b.w} by ${b.h}` : name)}" title="${p || moving ? "" : "Hold to set"}">
+        ${this._face(p, b)}${moving ? `<div class="rz">${icon(ICONS.resize, 18)}</div>` : ""}
+      </div>`;
+    }).join("");
+    const radio = !!at.media_channel, title = /^ZPSTR_/.test(at.media_title || "") ? "" : at.media_title || station(at.media_channel);
+    // DR sends "/ Artist - Title"; Home Assistant splits it but keeps the slash.
+    const line2 = [(at.media_artist || "").replace(/^\s*\/\s*/, ""), radio && station(at.media_channel) !== title ? station(at.media_channel) : ""].filter(Boolean).join(" · ");
+    const cover = live && at.entity_picture ? (at.entity_picture.startsWith("/") ? this._hass.hassUrl(at.entity_picture) : at.entity_picture) : "";
+    // Radio often has no picture of its own; use the one on its button.
+    const own = live && radio ? this._buttons.find((b) => this._isActive(b.p))?.p.img : null;
 
     // Rebuilding the DOM loses focus and scroll position; put them back afterwards.
     const root = this.shadowRoot, act = root.activeElement;
@@ -407,8 +550,9 @@ class SonosSelectorCard extends HTMLElement {
       <style>
         ha-card { padding: 12px; }
         .title { font-size: 1.1em; font-weight: 500; margin: 0 4px 10px; }
-        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-        .slot { position: relative; aspect-ratio: 1; border-radius: 16px; overflow: hidden; cursor: pointer; user-select: none;
+        .grid { position: relative; width: 100%; aspect-ratio: 1; }
+        .grid .slot { position: absolute; }
+        .slot { position: relative; border-radius: 16px; overflow: hidden; cursor: pointer; user-select: none;
           -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; display: flex; align-items: flex-end;
           background: var(--secondary-background-color); border: 2px solid transparent; box-sizing: border-box; }
         .slot:focus-visible { outline: 3px solid var(--primary-color); outline-offset: 2px; }
@@ -419,17 +563,42 @@ class SonosSelectorCard extends HTMLElement {
         .slot.txt .lbl b { white-space: normal; font-size: 1.15em; }
         .slot.empty { align-items: center; justify-content: center; color: var(--secondary-text-color); border: 2px dashed var(--divider-color); }
         .slot img { pointer-events: none; -webkit-user-drag: none; -webkit-touch-callout: none; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .bigic.mid { padding-bottom: 0; }
+        .slot.small { border-radius: 12px; }
+        .slot.small .lbl { padding: 5px 6px; }
+        .slot.small .lbl b { font-size: .75em; line-height: 1.2; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+        .slot.small .lbl span { display: none; }
+        .slot.small .bigic { padding-bottom: 16px; }
+        .slot.small .bigic.mid { padding-bottom: 0; }
+        .slot.small .bigic svg { width: 32px; height: 32px; }
+        .slot.small.empty svg { width: 22px; height: 22px; }
+        .slot.small.txt .lbl b { font-size: .8em; -webkit-line-clamp: 4; }
+        .slot.prev { align-self: center; flex: none; cursor: default; }
+        .moving .slot { touch-action: none; cursor: grab; transition: left .18s, top .18s, width .18s, height .18s, opacity .18s; }
+        .moving .slot.held { z-index: 2; cursor: grabbing; transition: none; opacity: .85; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+        .moving .slot.held.no { outline: 3px solid var(--error-color); }
+        .moving .slot.gone { opacity: 0; }
+        .moving .lbl span { visibility: hidden; }
+        .rz { position: absolute; right: 0; bottom: 0; width: 34px; height: 34px; border-radius: 12px 0 0 0; cursor: nwse-resize; display: flex; align-items: center; justify-content: center;
+          background: rgba(0,0,0,.55); color: #fff; }
+        .arr { display: flex; align-items: center; gap: 10px; margin: 0 4px 12px; }
+        .arr .hint { flex: 1; }
         .lbl { position: relative; width: 100%; padding: 8px; box-sizing: border-box; display: flex; flex-direction: column; }
-        .slot:not(.empty) .lbl { background: linear-gradient(transparent, rgba(0,0,0,.75)); color: #fff; }
+        .slot:not(.empty):not(.txt) .lbl { background: linear-gradient(transparent, rgba(0,0,0,.75)); color: #fff; }
         .slot.empty .lbl { align-items: center; }
         .lbl b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .lbl span { font-size: .75em; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .slot.wait::after { content: ""; position: absolute; inset: 0; margin: auto; width: 44px; height: 44px; border-radius: 50%; box-sizing: border-box;
           border: 4px solid rgba(255,255,255,.35); border-top-color: #fff; background: rgba(0,0,0,.35); animation: spin .8s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
-        .np { display: flex; align-items: baseline; gap: 10px; margin: 0 4px; min-height: 1.4em; }
-        .np .tt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .95em; }
-        .np .tt span, .np .cnt { color: var(--secondary-text-color); }
+        .np { display: flex; align-items: center; gap: 12px; margin: 0 4px; height: 52px; }
+        .np .art { position: relative; flex: none; width: 52px; height: 52px; border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center;
+          background: var(--secondary-background-color); color: var(--secondary-text-color); }
+        .np .art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .np .tt { flex: 1; min-width: 0; }
+        .np .tt div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .np .tt .l2 { font-size: .85em; }
+        .np .tt .l2, .np .cnt { color: var(--secondary-text-color); }
         .np .cnt { flex: none; font-size: .85em; font-variant-numeric: tabular-nums; }
         .ctl { display: flex; align-items: center; gap: 6px; margin: 8px 0 14px; padding: 0 4px; }
         .ctl button { border: none; border-radius: 50%; cursor: pointer; flex: none; padding: 0; display: flex; align-items: center; justify-content: center;
@@ -457,8 +626,6 @@ class SonosSelectorCard extends HTMLElement {
         .btns { display: flex; flex-wrap: wrap; gap: 8px; }
         .btns .b { flex: 1 1 130px; padding: 12px; }
         .mini { width: 32px; height: 32px; border-radius: 6px; object-fit: cover; }
-        .cover { width: 140px; height: 140px; border-radius: 12px; object-fit: cover; align-self: center; display: flex; align-items: center; justify-content: center;
-          background: var(--secondary-background-color); color: var(--secondary-text-color); }
         .hint { color: var(--secondary-text-color); font-size: .9em; }
         .center { text-align: center; }
         .fld { display: flex; flex-direction: column; gap: 4px; }
@@ -487,6 +654,8 @@ class SonosSelectorCard extends HTMLElement {
         .tile:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 3px; border-radius: 10px; }
         .bar { height: 4px; border-radius: 2px; overflow: hidden; background: var(--divider-color); }
         .bar::after { content: ""; display: block; height: 100%; width: 40%; border-radius: 2px; background: var(--primary-color); animation: slide 1.1s ease-in-out infinite; }
+        .prog { height: 6px; border-radius: 3px; overflow: hidden; background: var(--divider-color); }
+        .prog i { display: block; height: 100%; border-radius: 3px; background: var(--primary-color); transition: width .6s ease-out; }
         @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
         .ov { position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 9; display: flex; align-items: center; justify-content: center; }
         .dlg { background: var(--card-background-color, #fff); color: var(--primary-text-color); width: min(480px, 94vw); max-height: 85vh;
@@ -507,17 +676,19 @@ class SonosSelectorCard extends HTMLElement {
         .df { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--divider-color); }
       </style>
       <ha-card>
-        ${this._config.title ? `<div class="title">${esc(this._config.title)}</div>` : ""}
-        <div class="np">
-          <div class="tt">${live && at.media_title ? `${esc(at.media_title)}${at.media_artist ? ` <span>· ${esc(at.media_artist)}</span>` : ""}` : ""}</div>
+        ${this._config.title && !this.embedded ? `<div class="title">${esc(this._config.title)}</div>` : ""}
+        ${moving ? `<div class="arr"><div class="hint">Drag a button to move it. Drag its corner to change the size. Changes are saved right away.</div>
+          ${this.embedded ? "" : `<button class="b pri" id="done">Done</button>`}</div>` : `<div class="np">
+          <div class="art">${icon(radio ? ICONS.radio : ICONS.music, 26)}${own ? `<img src="${esc(own)}" alt="">` : ""}${cover ? `<img id="art" src="${esc(cover)}" alt="">` : ""}</div>
+          <div class="tt">${live ? `<div class="l1">${esc(title)}</div><div class="l2">${esc(line2)}</div>` : ""}</div>
           ${live && inQueue ? `<div class="cnt" title="Track ${at.queue_position} of ${at.queue_size}">${at.queue_position}/${at.queue_size}</div>` : ""}
         </div>
         <div class="ctl">
           <button class="pp" id="pp" title="${playing ? "Pause" : "Play"}" aria-label="${playing ? "Pause" : "Play"}">${icon(playing ? ICONS.pause : ICONS.play, 30)}</button>
           <button class="nx" id="nx" title="Next track" aria-label="Next track" ${live && (inQueue || at.media_duration) ? "" : "disabled"}>${icon(ICONS.next, 28)}</button>
           <div class="vol">${icon(ICONS.vol, 20)}<input id="vol" type="range" min="0" max="100" value="${vol}" style="--v:${vol}%" aria-label="Volume"></div>
-        </div>
-        <div class="grid">${btns}</div>
+        </div>`}
+        <div class="grid ${moving ? "moving" : ""}">${btns}</div>
         ${this._err ? `<div class="msg err">${esc(this._err)}</div>` : ""}
       </ha-card>
       ${this._dialog ? this._dialogHtml() : ""}`;
@@ -531,7 +702,7 @@ class SonosSelectorCard extends HTMLElement {
   }
 
   _menuHtml() {
-    const d = this._dialog, p = this._presets[d.slot], k = d.now?.kind;
+    const d = this._dialog, p = this._p(d.slot), k = d.now?.kind;
     const cap = (kind, label) => `<button class="b pri" data-cap="${kind}">${label}</button>`;
     const buttons = { playlist: cap("playlist", "Capture Playlist") + cap("track", "Capture Track"), track: cap("track", "Capture Track"),
       radio: cap("radio", "Capture Radio"), input: cap("input", "Capture Input") }[k] || "";
@@ -551,20 +722,22 @@ class SonosSelectorCard extends HTMLElement {
         <input type="file" id="pic" accept="image/*" hidden>
         ${d.picErr ? `<div class="err">Couldn't read that picture.</div>` : ""}
         ${this._err ? `<div class="err">${esc(this._err)}</div>` : ""}
-      </div>` : ""}`;
+      </div>` : ""}
+      <div class="sec"><div class="btns"><button class="b" id="arrange">Move and resize buttons</button></div></div>`;
   }
   _formHtml() {
-    const f = this._dialog.form;
-    if (f.loading) return `<div class="sec"><div>Loading…</div><div class="bar"></div><div class="btns"><button class="b" id="cancel">Cancel</button></div></div>`;
+    const f = this._dialog.form, pct = Math.round((f.progress || 0) * 100);
+    const prog = `<div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>`;
+    if (f.loading) return `<div class="sec"><div>Loading…</div>${f.kind || f.edit ? prog : `<div class="bar"></div>`}<div class="btns"><button class="b" id="cancel">Cancel</button></div></div>`;
     if (!f.edit && !f.data) return `<div class="sec"><div class="err">${esc(f.error)}</div><div class="btns"><button class="b" id="cancel">Back</button></div></div>`;
     const tog = (id, label) => `<label class="tog">${label}<input type="checkbox" role="switch" id="${id}" ${f[id] ? "checked" : ""}></label>`;
     const sub = f.data?.count ? `${f.data.count} track${f.data.count === 1 ? "" : "s"}` : f.data?.sub || f.sub;
     return `<div class="sec">
-      ${f.img ? `<img class="cover" src="${esc(f.img)}" alt="">` : `<div class="cover">${icon(kindIcon(f.kind, "", f.name), 64)}</div>`}
+      ${this._previewHtml()}
       ${isList(f.kind, f.id || f.data?.uri) || (f.orig && f.orig !== f.img) ? `<div class="picbtns">
         ${isList(f.kind, f.id || f.data?.uri) ? `<button class="b" id="newpic" ${f.picking || f.saving ? "disabled" : ""}>Generate new</button>` : ""}
         <button class="b" id="origpic" ${f.picking || f.saving || (f.orig ? f.orig === f.img : !spotifyLink(f.source?.ref)) ? "disabled" : ""}>Restore original</button></div>` : ""}
-      ${f.picking ? `<div class="bar"></div>` : ""}
+      ${f.picking ? prog : ""}
       ${sub ? `<div class="hint center">${esc(sub)}</div>` : ""}
       <label class="fld"><span class="hint">Name</span><input type="text" id="lbl" value="${esc(f.name)}" autocomplete="off"></label>
       <div>${tog("showname", "Show name on button")}${isList(f.kind, f.id || f.data?.uri) ? tog("shuffle", "Shuffle") + tog("repeat", "Repeat") : ""}${tog("gfx", "Show picture on button")}</div>
@@ -615,11 +788,11 @@ class SonosSelectorCard extends HTMLElement {
       </div>`).join("") || `<div class="msg">Nothing here.</div>`;
   }
   _dialogHtml() {
-    const d = this._dialog, p = this._presets[d.slot], f = d.form;
+    const d = this._dialog, p = this._p(d.slot), f = d.form;
     const title = d.view === "browse" ? d.stack[d.stack.length - 1]?.title || "More sources"
       : d.view === "library" ? "Select from Library"
       : d.view === "form" ? (f.edit ? "Edit Options" : f.pick ? "Select from Library" : { playlist: "Capture Playlist", track: "Capture Track", radio: "Capture Radio", input: "Capture Input" }[f.kind])
-      : `Button ${d.slot + 1}${p ? " · " + p.title : ""}`;
+      : p ? p.title : "Empty button";
     return `<div class="ov" id="ov"><div class="dlg" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <div class="dh">
         ${["browse", "library"].includes(d.view) ? `<button class="b" id="back" aria-label="Back">${icon(ICONS.back, 18)}</button>` : ""}
@@ -631,10 +804,73 @@ class SonosSelectorCard extends HTMLElement {
     </div></div>`;
   }
 
+  _bindArrange() {
+    const r = this.shadowRoot, grid = r.querySelector(".grid"), els = [...r.querySelectorAll(".grid .slot")];
+    const done = r.getElementById("done");
+    if (done) done.onclick = () => { this._arranging = false; this._render(); };
+    const moveTo = (id, b, dx, dy, resize) => {
+      if (!resize) return { x: clamp(b.x + dx, 0, N - b.w), y: clamp(b.y + dy, 0, N - b.h), w: b.w, h: b.h };
+      const w = clamp(b.w + dx, 1, N), h = clamp(b.h + dy, 1, N);
+      return { x: Math.min(b.x, N - w), y: Math.min(b.y, N - h), w, h };
+    };
+    const same = (a, b) => ["x", "y", "w", "h"].every((k) => a[k] === b[k]);
+    els.forEach((el) => {
+      const id = el.dataset.i;
+      el.oncontextmenu = (e) => e.preventDefault();
+      el.onpointerdown = (e) => {
+        if (e.button || this._drag) return;
+        e.preventDefault();
+        el.focus({ preventScroll: true });
+        const base = this._buttons, b = this._b(id), resize = !!e.target.closest(".rz"), step = (grid.getBoundingClientRect().width + GAP) / N;
+        const { offsetWidth: w0, offsetHeight: h0 } = el;
+        let rect = b, next = base;
+        this._drag = true;
+        try { el.setPointerCapture(e.pointerId); } catch (_) {}
+        el.classList.add("held");
+        el.onpointermove = (m) => {
+          if (m.pointerId !== e.pointerId) return;
+          const dx = m.clientX - e.clientX, dy = m.clientY - e.clientY;
+          if (resize) { el.style.width = Math.max(40, w0 + dx) + "px"; el.style.height = Math.max(40, h0 + dy) + "px"; }
+          else el.style.transform = `translate(${dx}px, ${dy}px)`;
+          const to = moveTo(id, b, Math.round(dx / step), Math.round(dy / step), resize);
+          if (same(to, rect)) return;
+          rect = to;
+          next = same(to, b) ? base : arrange(base, id, to);
+          el.classList.toggle("no", !next);
+          // Show the others making room.
+          els.forEach((o) => {
+            if (o === el) return;
+            const at = (next || base).find((x) => x.id === o.dataset.i);
+            o.classList.toggle("gone", !at);
+            if (at) Object.assign(o.style, pos(at));
+          });
+        };
+        const end = (m, keep) => {
+          if (m.pointerId !== e.pointerId) return;
+          el.onpointermove = el.onpointerup = el.onpointercancel = null;
+          this._drag = false;
+          if (keep && next && next !== base) this._storeLayout(next); else this._render();
+        };
+        el.onpointerup = (m) => end(m, true);
+        el.onpointercancel = (m) => end(m, false);
+      };
+      // Keyboard: arrows move, Shift+arrows resize.
+      el.onkeydown = (e) => {
+        const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+        if (!d || this._drag) return;
+        e.preventDefault();
+        const b = this._b(id), to = moveTo(id, b, ...d, e.shiftKey), next = !same(to, b) && arrange(this._buttons, id, to);
+        if (next) this._storeLayout(next);
+      };
+    });
+  }
   _bind() {
     const r = this.shadowRoot;
-    r.querySelectorAll(".slot").forEach((el) => {
-      const i = +el.dataset.i;
+    const art = r.getElementById("art");
+    if (art) art.onerror = () => art.remove(); // the icon is behind it
+    if (this._arranging) { this._bindArrange(); return; }
+    r.querySelectorAll(".grid .slot").forEach((el) => {
+      const i = el.dataset.i;
       let timer = null, down = false;
       const start = (e) => {
         if (e.button) return;
@@ -642,7 +878,7 @@ class SonosSelectorCard extends HTMLElement {
         timer = setTimeout(() => { down = false; this._pressing = false; this._openDialog(i); }, LONG_MS);
       };
       const end = () => { clearTimeout(timer); down = this._pressing = false; };
-      const tap = () => { const p = this._presets[i]; p ? this._play(p, i) : this._openDialog(i); };
+      const tap = () => { const p = this._p(i); p ? this._play(p, i) : this._openDialog(i); };
       el.addEventListener("pointerdown", start);
       el.addEventListener("pointerup", () => { const tapped = down; end(); if (tapped) tap(); });
       el.addEventListener("keydown", (e) => { // Enter/Space plays, Shift+Enter or the menu key configures
@@ -683,6 +919,7 @@ class SonosSelectorCard extends HTMLElement {
     on("uppic", () => r.getElementById("pic").click());
     on("pic", (e) => this._upload(e.target.files[0]), "onchange");
     on("edit", () => this._openEdit());
+    on("arrange", () => { this._arranging = true; this._closeDialog(); });
     on("library", () => this._setView("library"));
     on("browse", () => this._setView("browse"));
     on("link", (e) => (d.link = e.target.value), "oninput");
@@ -700,13 +937,14 @@ class SonosSelectorCard extends HTMLElement {
     });
     on("clear", () => this._choose(d, null));
     // capture / edit form
-    on("lbl", (e) => { d.form.name = e.target.value; r.getElementById("save").disabled = !d.form.name.trim() || !!d.form.saving || !!d.form.picking; }, "oninput");
+    on("lbl", (e) => { d.form.name = e.target.value; this._updatePreview(); r.getElementById("save").disabled = !d.form.name.trim() || !!d.form.saving || !!d.form.picking; }, "oninput");
     on("lbl", (e) => { if (e.key === "Enter") this._saveForm(); }, "onkeydown");
     ["shuffle", "repeat"].forEach((id) => on(id, (e) => (d.form[id] = e.target.checked), "onchange"));
     // A button needs a name or a picture, so switching one off switches the other on.
     [["showname", "gfx"], ["gfx", "showname"]].forEach(([id, other]) => on(id, (e) => {
       d.form[id] = e.target.checked;
       if (!d.form[id]) d.form[other] = r.getElementById(other).checked = true;
+      this._updatePreview();
     }, "onchange"));
     on("save", () => this._saveForm());
     on("cancel", () => { const to = d.form.from; if (to === "browse") { d.view = to; d.form = null; this._render(); } else this._setView(to); });
@@ -731,7 +969,7 @@ class SonosSelectorCard extends HTMLElement {
 
 class SonosSelectorCardEditor extends HTMLElement {
   setConfig(c) { this._config = c; this._draw(); }
-  set hass(h) { this._hass = h; if (this._form) this._form.hass = h; }
+  set hass(h) { this._hass = h; if (this._form) this._form.hass = h; if (this._layout?._config) this._layout.hass = h; }
   _draw() {
     if (!this._form) {
       this._form = document.createElement("ha-form");
@@ -743,7 +981,14 @@ class SonosSelectorCardEditor extends HTMLElement {
       this._form.addEventListener("value-changed", (e) =>
         this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: e.detail.value }, bubbles: true, composed: true })));
       this.appendChild(this._form);
+      this._layout = document.createElement("sonos-selector-card");
+      this._layout.embedded = this._layout._arranging = true;
+      this._layout.style.cssText = "display:block;max-width:420px;margin:16px auto 0";
+      this.appendChild(this._layout);
     }
+    this._layout.style.display = this._config.entity ? "block" : "none";
+    if (this._config.entity && this._layout._config?.entity !== this._config.entity) this._layout.setConfig({ entity: this._config.entity });
+    if (this._hass && this._layout._config) this._layout.hass = this._hass;
     this._form.hass = this._hass;
     this._form.data = this._config;
   }
@@ -757,5 +1002,5 @@ window.customCards = window.customCards || [];
 if (!window.customCards.some((c) => c.type === "sonos-selector-card")) window.customCards.push({
   type: "sonos-selector-card",
   name: "Sonos Selector",
-  description: "4 preset sources, play/pause and volume for a Sonos player.",
+  description: "Preset buttons in any size, play/pause and volume for a Sonos player.",
 });

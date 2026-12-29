@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import partial
 import io
 import random
@@ -43,13 +43,24 @@ def _fetch(base: str, uri: str | None):
         return None
 
 
-def build_image(ip: str, uris: list[str]) -> str | None:
-    """Single cover, or a 2x2 collage when at least 4 covers are available."""
+def _silent(fraction: float) -> None:
+    """Default for the report argument: nobody wants to know the progress."""
+
+
+def build_image(ip: str, uris: list[str], report=_silent, done: float = 0.05) -> str | None:
+    """Single cover, or a 2x2 collage when at least 4 covers are available.
+
+    Progress is reported from done up to 1, one step per cover.
+    """
     from PIL import Image
 
     base = f"http://{ip}:1400/"
+    report(done)
     with ThreadPoolExecutor(4) as pool:
-        imgs = [i for i in pool.map(lambda u: _fetch(base, u), uris) if i]
+        jobs = [pool.submit(_fetch, base, u) for u in uris]
+        for n, _ in enumerate(as_completed(jobs), 1):
+            report(done + (1 - done) * n / len(jobs))
+    imgs = [i for i in (job.result() for job in jobs) if i]
     if not imgs:
         return None
     if len(imgs) >= 4:
@@ -165,8 +176,9 @@ def _expand(c, uri: str, meta: str) -> list:
         c.remove_sonos_playlist(temp)
 
 
-def picture(ip: str, kind: str, ref: str, meta: str, exclude: list[str]) -> dict:
+def picture(ip: str, kind: str, ref: str, meta: str, exclude: list[str], report=_silent) -> dict:
     """Another random collage, from the current queue or from a preset's tracks."""
+    report(0.05)
     c = _coordinator(ip)
     if kind == "playlist":
         tracks = _tracks(c, _saved_playlist(c, ref))
@@ -179,7 +191,7 @@ def picture(ip: str, kind: str, ref: str, meta: str, exclude: list[str]) -> dict
     else:
         raise ValueError("The playlist is no longer playing.")
     arts = _pick_arts(tracks, exclude, shuffled=True)
-    return {"image": build_image(c.ip_address, arts), "arts": arts}
+    return {"image": build_image(c.ip_address, arts, report, 0.3), "arts": arts}
 
 
 RADIO = ("x-sonosapi-stream:", "x-sonosapi-radio:", "x-sonosapi-hls:", "x-rincon-mp3radio:", "hls-radio:", "aac:")
@@ -249,12 +261,13 @@ def _spotify_info(link: str) -> dict:
     return r.json()
 
 
-def preview(ip: str, kind: str, name_hint: str, ref: str = "") -> dict:
+def preview(ip: str, kind: str, name_hint: str, ref: str = "", report=_silent) -> dict:
     """Name, picture and replay data for the dialog. Changes nothing on the speaker.
 
     Kind is what is playing (playlist, track, radio, input) or what was picked in the
     library (favorite, saved, link), which ref identifies. The result has the kind to store.
     """
+    report(0.05)
     c = _coordinator(ip)
     if kind == "favorite":
         fav = next(
@@ -269,7 +282,7 @@ def preview(ip: str, kind: str, name_hint: str, ref: str = "") -> dict:
             "sub": getattr(fav, "description", None) or "",
             "uri": _uri(fav),
             "meta": _meta(fav),
-            "image": build_image(c.ip_address, [getattr(fav, "album_art_uri", None)]),
+            "image": build_image(c.ip_address, [getattr(fav, "album_art_uri", None)], report, 0.3),
         }
     if kind == "saved":
         playlist = _saved_playlist(c, ref)
@@ -281,7 +294,7 @@ def preview(ip: str, kind: str, name_hint: str, ref: str = "") -> dict:
             "uri": playlist.title,
             "count": len(tracks),
             "arts": arts,
-            "image": build_image(c.ip_address, arts),
+            "image": build_image(c.ip_address, arts, report, 0.3),
         }
     if kind == "link":
         link = spotify_link(ref)
@@ -291,7 +304,7 @@ def preview(ip: str, kind: str, name_hint: str, ref: str = "") -> dict:
             "title": info.get("title") or "Spotify",
             "sub": "Spotify " + link.split("/")[-2],
             "uri": link,
-            "image": build_image(c.ip_address, [info.get("thumbnail_url")]),
+            "image": build_image(c.ip_address, [info.get("thumbnail_url")], report, 0.3),
         }
 
     playing, uri, meta = _media(c)
@@ -304,10 +317,10 @@ def preview(ip: str, kind: str, name_hint: str, ref: str = "") -> dict:
             "title": _clean_title(name_hint),
             "count": c.queue_size,
             "arts": arts,
-            "image": build_image(c.ip_address, arts),
+            "image": build_image(c.ip_address, arts, report, 0.3),
         }
     track = c.get_current_track_info()
-    image = build_image(c.ip_address, [track.get("album_art")])
+    image = build_image(c.ip_address, [track.get("album_art")], report, 0.3)
     if kind == "track":
         if not track.get("uri"):
             raise ValueError("This track can't be captured.")

@@ -1,7 +1,7 @@
 # Sonos Selector
 
-A Home Assistant integration with a dashboard card for everyday Sonos use: **4 preset buttons**, play/pause and a
-volume slider. Play something in the Sonos app, long-press a button, and it is saved there.
+A Home Assistant integration with a dashboard card for everyday Sonos use: **preset buttons** in any size and
+order, what is playing now, play/pause and a volume slider. Play something in the Sonos app, long-press a button, and it is saved there.
 
 ## Install
 
@@ -27,7 +27,11 @@ title: Living room   # optional
   - **Delete current picture**, **Upload new picture**, **Edit Options** (name, show name, picture, shuffle, repeat) or **Clear button**.
   - Under the picture, **Generate new** makes a 2x2 collage from four other random covers, and **Restore original** goes back
     to the picture the button had first.
-- Above the buttons: play/pause, next track, volume, and the position in the queue (`3/10`).
+- **Move and resize buttons** (in the long-press menu, or in the card editor when you edit the dashboard): drag a button to
+  move it, drag its corner to change its size. The buttons share a 4x4 grid: 4 large ones, 16 small ones, or any mix.
+  The others make room, and what is saved on a button follows it. Changes are saved right away, also in the card editor.
+- Above the buttons: cover, title and artist of what is playing, the position in the queue (`3/10`), play/pause, next track
+  and volume. Radio shows the current song when the station sends it, otherwise the program.
 
 Shuffle queues the tracks in a new random order on every tap, so the position counts 1/10, 2/10, ...
 If you turn on shuffle in the Sonos app instead, Sonos reports positions in the original order, so the number jumps.

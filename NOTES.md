@@ -7,7 +7,7 @@ Background for anyone (including future you) picking up this project.
 One repo, installed in Home Assistant's Marketplace (the former HACS, built into HA from 2026.11) as an **Integration**:
 
 - `custom_components/sonos_selector/` - Python integration. It serves the card JS itself (static path + `add_extra_js_url`), so no Lovelace resource is needed. It exposes websocket commands `sonos_selector/` `now`, `library`, `preview`, `picture`, `capture`, `remove`, `play` and `active`. Never name a field `id`: HA uses it for the message number.
-- `custom_components/sonos_selector/www/sonos-selector-card.js` - the dashboard card (4 presets, play/pause, volume).
+- `custom_components/sonos_selector/www/sonos-selector-card.js` - the dashboard card (presets, now playing, play/pause, volume).
 - `capture.py` - blocking SoCo + Pillow code, run in an executor. Deliberately free of HA imports so it can be tested standalone against a speaker.
 
 History: the first version was an integration (speaker grouping card), then a pure frontend plugin (v0.1-v0.4), then an integration again (v0.5) because capturing a playlist needs server-side access to the speakers. A frontend-only card cannot create Sonos playlists or reliably fetch artwork (the phone may not reach the speakers; HA always can).
@@ -27,7 +27,9 @@ History: the first version was an integration (speaker grouping card), then a pu
 - Spotify names and covers come from `open.spotify.com/oembed`, which needs no login but doesn't know private playlists.
 - Copying a cross-origin picture through a canvas needs `crossOrigin = "anonymous"` on the image; without it the canvas is tainted and the picture is lost.
 - Long press: Android fires `contextmenu` (with a vibration) after about 500 ms and then `pointercancel`; iOS has no `contextmenu`. The card handles both: that event, or its own 600 ms timer.
-- Speakers are slow at serving covers (measured about 2 s each), hence the progress bar in the capture dialog.
+- Speakers are slow at serving covers (measured about 2 s each), hence the progress bar. With `progress: true`, `preview` and `picture` are subscriptions: `{progress}` events, then `{result}` or `{error}`.
+- DR radio: the speaker gets `/ Artist - Title` during songs and `description - program` otherwise. HA splits it into `media_artist` (with the slash) and `media_title`. HA reports queue 1/1 for radio, so the card hides the counter.
+- In dashboard edit mode HA puts an overlay on the cards, so the layout is edited in the card editor (which embeds the card in arrange mode) or from the long-press menu.
 - Browsing: the *Favorites* folder has an **empty** `media_content_id`. Code must test for the type, not for a truthy id, or it re-browses the root.
 - Artwork: every queue item has its own cover at `http://<speaker>:1400/getaa?...`. Sonos playlists have **no** cover and Spotify's playlist cover is not available. So the picture is a 2x2 collage of the first 4 covers (single cover for non-queue), built server-side, stored on the button as a ~30 kB base64 JPEG. Signed/proxy URLs expire, so the card never stores URLs, only data URLs.
 - The speaker IP is read from the Sonos device's `configuration_url` in the device registry.
@@ -35,7 +37,9 @@ History: the first version was an integration (speaker grouping card), then a pu
 ## Conventions
 
 - After each push, cut a GitHub release and bump the **minor** version (v0.5 -> v0.6). Bump major only when the owner says so. Keep `manifest.json` `version` and `const.py` `VERSION` in sync with the tag.
-- Presets are stored per HA user via `frontend/set_user_data` (key `sonos_selector_<entity>`) with a localStorage fallback.
+- Presets are stored per HA user via `frontend/set_user_data` (key `sonos_selector2_<entity>`) with a localStorage fallback: `{buttons: [{id, x, y, w, h, p}]}`, where `p` is the preset or null.
+- Up to v0.10 it was a plain list of 4 under `sonos_selector_<entity>`. That is read when the new key is empty, and never written, so an old cached card can't destroy the new layout.
+- Layout: the buttons always fill a 4x4 grid; holes become small empty buttons. `arrange()` first moves only what is in the way, then repacks everything, and gives up (null) rather than dropping or resizing a button with something on it. Saving a layout stores positions only and takes the contents by id from what HA has.
 
 ## Testing without HA
 

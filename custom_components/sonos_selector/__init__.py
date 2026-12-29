@@ -1,4 +1,4 @@
-"""Sonos Selector: 4-preset Sonos card plus the capture and play commands behind it."""
+"""Sonos Selector: Sonos card with preset buttons plus the capture and play commands behind it."""
 
 from __future__ import annotations
 
@@ -80,6 +80,37 @@ async def _run(hass: HomeAssistant, connection, msg, func, *args):
         return None
 
 
+async def _run_reported(hass: HomeAssistant, connection, msg, func, *args) -> None:
+    """Like _run, but also tells how far it is when the card asks for that.
+
+    The card then subscribes: it gets {"progress": 0..1} events and at last {"result"} or {"error"}.
+    """
+    if not msg["progress"]:
+        if (result := await _run(hass, connection, msg, func, *args)) is not None:
+            connection.send_result(msg["id"], result)
+        return
+    if not connection.user.permissions.check_entity(msg["entity_id"], POLICY_CONTROL):
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Unauthorized")
+        return
+
+    @callback
+    def send(event: dict) -> None:
+        if msg["id"] in connection.subscriptions:  # the card may have gone away
+            connection.send_message(websocket_api.event_message(msg["id"], event))
+
+    def report(fraction: float) -> None:  # called from worker threads
+        hass.loop.call_soon_threadsafe(send, {"progress": round(fraction, 2)})
+
+    connection.subscriptions[msg["id"]] = lambda: None
+    connection.send_result(msg["id"])
+    try:
+        ip = _speaker_ip(hass, msg["entity_id"])
+        send({"result": await hass.async_add_executor_job(func, ip, *args, report)})
+    except Exception as err:  # noqa: BLE001 - report anything to the card
+        _LOGGER.warning("%s failed for %s: %r", msg["type"], msg["entity_id"], err)
+        send({"error": str(err) or type(err).__name__})
+
+
 @websocket_api.websocket_command({vol.Required("type"): "sonos_selector/now", **_ENTITY})
 @websocket_api.async_response
 async def ws_now(hass: HomeAssistant, connection, msg) -> None:
@@ -97,14 +128,14 @@ async def ws_now(hass: HomeAssistant, connection, msg) -> None:
         ),
         vol.Optional("name", default=""): str,
         vol.Optional("ref", default=""): str,
+        vol.Optional("progress", default=False): bool,
     }
 )
 @websocket_api.async_response
 async def ws_preview(hass: HomeAssistant, connection, msg) -> None:
     """Get the name and picture for the capture dialog."""
     args = (msg["kind"], msg["name"], msg["ref"])
-    if (result := await _run(hass, connection, msg, capture.preview, *args)) is not None:
-        connection.send_result(msg["id"], result)
+    await _run_reported(hass, connection, msg, capture.preview, *args)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "sonos_selector/library", **_ENTITY})
@@ -123,14 +154,14 @@ async def ws_library(hass: HomeAssistant, connection, msg) -> None:
         vol.Optional("ref", default=""): str,
         vol.Optional("meta", default=""): str,
         vol.Optional("exclude", default=[]): [str],
+        vol.Optional("progress", default=False): bool,
     }
 )
 @websocket_api.async_response
 async def ws_picture(hass: HomeAssistant, connection, msg) -> None:
     """Make another random collage."""
     args = (msg["kind"], msg["ref"], msg["meta"], msg["exclude"])
-    if (result := await _run(hass, connection, msg, capture.picture, *args)) is not None:
-        connection.send_result(msg["id"], result)
+    await _run_reported(hass, connection, msg, capture.picture, *args)
 
 
 @websocket_api.websocket_command(
