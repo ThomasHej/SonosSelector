@@ -18,18 +18,23 @@ title: Living room   # optional
 ## Use
 
 - **Tap** a button to play it. An empty button opens the picker.
-- **Long press** to configure:
-  - **Use what's playing now** - captures the whole playlist/album queue as a Sonos playlist named `HA: <name>`
-    (numbered if the name is taken), or the station for radio. The picture is a 2×2 collage of the first four covers.
-  - Or browse your Sonos favorites and library and press **Select**.
-  - Edit the button text, choose picture/icon or text only, upload your own picture, or clear the slot.
+- **Long press** for the menu:
+  - **Capture Playlist / Capture Track** (or **Capture Radio**) - shows the name and picture of what is playing. Change the
+    name, choose shuffle and repeat (playlists, both on by default) and press **Save**. A playlist is saved on Sonos as
+    `HA: <name>` (numbered if the name is taken); its picture is a 2x2 collage of the first four covers.
+  - **Delete current picture**, **Upload new picture**, or **Edit Options** (name, shuffle, repeat, show picture).
+  - **Choose from library** - browse your Sonos favorites and library. **Clear button** empties it.
+- Below the buttons: play/pause, next track, volume, and the position in the queue (`3/10`).
+
+Shuffle queues the tracks in a new random order on every tap, so the position counts 1/10, 2/10, ...
+If you turn on shuffle in the Sonos app instead, Sonos reports positions in the original order, so the number jumps.
 
 Presets are stored per HA user. Pictures are stored as small copies, so they keep working when Sonos is off.
 The integration (not your phone) talks to the speakers, so only Home Assistant needs to reach them.
 Playlists created by this integration are always prefixed `HA: `; your own Sonos playlists are never touched.
 When you clear a button or save something else on it, the playlist captured for it is deleted.
 
-Capturing needs the music to be in the Sonos queue. Music started from another app (e.g. Spotify Connect) may not be;
-the card then offers a matching favorite or just the current track.
+Capturing a playlist needs the music to be in the Sonos queue. Music started from another app (e.g. Spotify Connect) may
+not be; then only the track can be captured.
 
 Keyboard: Enter/Space plays a button, Shift+Enter configures it.

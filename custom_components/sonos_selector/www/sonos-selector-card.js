@@ -10,6 +10,7 @@ const ICONS = {
   radio: "M3.24 6.15C2.51 6.43 2 7.17 2 8v12c0 1.1.89 2 2 2h16c1.11 0 2-.9 2-2V8c0-1.11-.89-2-2-2H8.3l8.26-3.34L15.88 1 3.24 6.15zM7 20c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm13-8h-2v-2h-2v2H4V8h16v4z",
   album: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 14.5c-2.49 0-4.5-2.01-4.5-4.5S9.51 7.5 12 7.5s4.5 2.01 4.5 4.5-2.01 4.5-4.5 4.5zm0-5.5c-.55 0-1 .45-1 1s.45 1 1 1 1-.45 1-1-.45-1-1-1z",
   artist: "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z",
+  next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
   vol: "M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z",
 };
 const icon = (p, s = 24) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24"><path fill="currentColor" d="${p}"/></svg>`;
@@ -22,6 +23,8 @@ const kindIcon = (cls, type, title) => {
   if (/artist|genre|composer/.test(t)) return ICONS.artist;
   return ICONS.music;
 };
+// Presets captured by v0.6 have no kind; anything else without one was picked from the library.
+const kindOf = (p) => p.kind || (p.own ? "playlist" : null);
 const SLOTS = 4;
 const LONG_MS = 600;
 
@@ -31,7 +34,7 @@ class SonosSelectorCard extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._presets = Array(SLOTS).fill(null);
     this._loaded = false;
-    this._dialog = null; // {slot, stack:[{id,type,title}], items, loading, error}
+    this._dialog = null; // {slot, view: menu|form|browse, now, form, stack, items, loading, error}
     this._drag = false;
     this._storeN = 0;
     this._saving = Promise.resolve();
@@ -51,7 +54,8 @@ class SonosSelectorCard extends HTMLElement {
     }
     this._config = config;
     this._loaded = false;
-    this._shown = undefined;
+    this._shown = this._playingKey = undefined;
+    this._activeId = null;
   }
   connectedCallback() { this._loaded = false; } // pick up changes made on other devices
   disconnectedCallback() { this._drag = this._pressing = false; }
@@ -60,6 +64,8 @@ class SonosSelectorCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     if (!this._loaded) { this._loaded = true; this._loadPresets(); }
+    const a = this._state?.attributes, playing = `${this._state?.state}|${a?.media_content_id}`;
+    if (playing !== this._playingKey) { this._playingKey = playing; this._refreshActive(); }
     // hass changes on every state update in the house; only redraw when our speaker changed.
     if (!this._drag && !this._pressing && !this._dialog && (!this._shown || this._shown !== this._state)) this._render();
   }
@@ -100,7 +106,7 @@ class SonosSelectorCard extends HTMLElement {
     } catch (e) {
       if (key === this._key) {
         this._err = "Couldn't save the button to Home Assistant: " + (e.message || e);
-        if (!this._dialog) this._render();
+        if (this._dialog?.view !== "form") this._render();
       }
       return;
     }
@@ -117,25 +123,62 @@ class SonosSelectorCard extends HTMLElement {
     catch (e) { console.warn("Sonos Selector: couldn't delete playlist", id, e); }
   }
 
-  _play(p) {
-    this._hass.callService("media_player", "play_media", {
-      entity_id: this._config.entity,
-      media_content_id: p.id,
-      media_content_type: p.type,
-    })?.catch(() => this._loadPresets()); // HA shows the error; the preset may have changed on another device
+  _ws(cmd, data = {}, entity = this._config.entity) {
+    return this._hass.callWS({ type: "sonos_selector/" + cmd, entity_id: entity, ...data });
+  }
+  async _play(p, slot) {
+    const kind = kindOf(p);
+    this._err = null;
+    if (!kind) {
+      this._hass.callService("media_player", "play_media", {
+        entity_id: this._config.entity, media_content_id: p.id, media_content_type: p.type,
+      })?.catch(() => this._loadPresets()); // HA shows the error; the preset may have changed on another device
+      return;
+    }
+    const n = (this._playN = (this._playN || 0) + 1);
+    this._starting = slot;
+    this._render();
+    let err = null;
+    try {
+      await this._ws("play", { kind, preset_id: p.id, meta: p.meta || "", shuffle: p.shuffle !== false, repeat: p.repeat !== false });
+    } catch (e) { err = "Couldn't play: " + (e.message || e); }
+    if (n !== this._playN) return; // another button was tapped meanwhile
+    this._starting = null;
+    this._err = err;
+    if (err) this._loadPresets();
+    this._refreshActive();
+    if (!this._dialog && !this._drag && !this._pressing) this._render();
+  }
+  async _refreshActive() {
+    const n = (this._activeN = (this._activeN || 0) + 1);
+    let id = null;
+    try { id = (await this._ws("active"))?.id || null; } catch (_) {}
+    if (n !== this._activeN || id === this._activeId) return;
+    this._activeId = id;
+    if (!this._dialog && !this._drag && !this._pressing) this._render();
   }
   _isActive(p) {
     const a = this._state?.attributes;
     if (!p || !a || this._state.state !== "playing") return false;
-    // media_content_id is only the track; playlists are recognised by name.
-    return a.media_content_id === p.id || (!!a.media_playlist && (a.media_playlist === p.id || (!p.own && a.media_playlist === p.name)));
+    if (this._activeId) return p.id === this._activeId;
+    if (a.media_content_id === p.id || (!!a.media_playlist && a.media_playlist === p.id)) return true;
+    if (kindOf(p) === "radio") return !!a.media_channel && a.media_channel === p.name;
+    return !p.own && !!a.media_playlist && a.media_playlist === p.name;
   }
 
   // ---- dialog / browsing ----
-  _openDialog(slot) {
-    this._dialog = { slot, stack: [], items: [], loading: true };
-    this._browse();
+  async _openDialog(slot) {
+    const d = (this._dialog = { slot, view: "menu", now: null, stack: [], items: [], loading: true });
     this._render();
+    try { d.now = await this._ws("now"); } catch (e) { d.now = { kind: "none", error: e.message || String(e) }; }
+    if (this._dialog === d && d.view === "menu") this._render();
+  }
+  _closeDialog() { this._dialog = null; this._render(); }
+  _setView(view) {
+    const d = this._dialog;
+    d.view = view; d.form = null;
+    this._render();
+    if (view === "browse") { d.stack = []; this._browse(); }
   }
   async _browse() {
     const d = this._dialog;
@@ -185,39 +228,69 @@ class SonosSelectorCard extends HTMLElement {
     this._dialog = null;
     await this._store(d.slot, p);
   }
-  // The player's media_content_id is only the current *track*. To save the whole
-  // playlist / radio station, find the matching Sonos favorite or playlist by name.
-  async _useCurrent() {
-    const d = this._dialog, a = this._state.attributes, entity = this._config.entity;
-    d.busy = true; d.note = null; d.capImg = null; d.suggest = null; this._render();
-    let cap = null, capErr = null;
+  // Capture: load name and picture first; nothing is stored until Save.
+  async _openCapture(kind) {
+    const d = this._dialog, a = this._state.attributes;
+    const f = (d.form = { kind, loading: true, name: "", shuffle: true, repeat: true, gfx: true });
+    d.view = "form";
+    this._render();
+    const active = this._presets.find((p) => p && this._isActive(p));
+    const hint = kind === "playlist" ? a.media_playlist || active?.title : kind === "track" ? a.media_title : a.media_channel || a.source;
     try {
-      cap = await this._hass.callWS({ type: "sonos_selector/capture", entity_id: entity, name: a.media_playlist || a.source || "" });
-    } catch (e) { capErr = e.message || String(e); }
-    if (this._dialog !== d) { // closed while capturing: don't leave an unused playlist behind
-      if (cap?.queue) this._removePlaylist(entity, cap.id);
-      return;
-    }
-    if (cap?.queue) {
-      await this._choose(d, { id: cap.id, type: cap.type, title: cap.title, cls: "playlist", sub: "", img: cap.image, own: true });
-      return;
-    }
-    // Radio / line-in / no backend: match a favorite, else offer the stream/track itself.
-    d.capImg = cap?.image || null;
-    const names = [a.source, a.media_playlist, a.media_channel, a.media_album_name]
-      .filter((x) => x && typeof x === "string").map((x) => x.trim().toLowerCase());
-    let found = null;
-    try { found = await this._findContainer(names); } catch (_) {}
-    if (this._dialog !== d) return;
-    if (found?.exact) { await this._chooseItem(d, found.item); return; }
-    d.busy = false;
-    d.suggest = found?.item || null;
-    d.note = (capErr ? "Capture unavailable (" + capErr + "). " : "") +
-      "Couldn't save it as a whole. You can save " + (d.suggest ? "a similar favorite, or " : "") + "just what is playing right now:";
+      f.data = await this._ws("preview", { kind, name: hint || "" });
+      f.name = f.data.title;
+      f.img = f.data.image;
+    } catch (e) { f.error = e.message || String(e); }
+    f.loading = false;
+    if (this._dialog === d && d.form === f) this._render();
+  }
+  _openEdit() {
+    const d = this._dialog, p = this._presets[d.slot];
+    d.view = "form";
+    d.form = { edit: true, kind: kindOf(p), name: p.title, img: p.img, sub: p.sub,
+      shuffle: p.shuffle !== false, repeat: p.repeat !== false, gfx: p.gfx !== false };
     this._render();
   }
+  async _saveForm() {
+    const d = this._dialog, f = d.form, entity = this._config.entity;
+    if (f.saving || f.loading || !f.name.trim()) return;
+    const title = f.name.trim(), play = f.kind === "playlist" ? { shuffle: f.shuffle, repeat: f.repeat } : {};
+    if (f.edit) { await this._choose(d, { ...this._presets[d.slot], title, gfx: f.gfx, ...play }); return; }
+    if (f.kind !== "playlist") {
+      await this._choose(d, { kind: f.kind, id: f.data.uri, meta: f.data.meta, type: "music", title, name: f.data.title,
+        cls: f.kind === "radio" ? "radio" : "track", sub: f.data.artist || "", img: f.img, gfx: f.gfx });
+      return;
+    }
+    f.saving = true; f.error = null;
+    this._render();
+    let cap = null;
+    try { cap = await this._ws("capture", { name: title }); } catch (e) { f.error = e.message || String(e); }
+    if (this._dialog !== d) { // closed while saving: don't leave an unused playlist behind
+      if (cap) this._removePlaylist(entity, cap.id);
+      return;
+    }
+    if (!cap) { f.saving = false; this._render(); return; }
+    await this._choose(d, { kind: "playlist", own: true, id: cap.id, type: cap.type, cls: "playlist", title, sub: "", img: f.img, gfx: f.gfx, ...play });
+  }
+  // Picture changes in the menu are saved right away.
+  _setPicture(img) {
+    const slot = this._dialog.slot, p = this._presets[slot];
+    this._store(slot, { ...p, img, gfx: img ? true : p.gfx });
+  }
+  _upload(file) {
+    const d = this._dialog, fr = new FileReader();
+    if (!file) return;
+    d.picErr = false;
+    const done = (img) => {
+      if (this._dialog !== d) return;
+      if (img) this._setPicture(img); else { d.picErr = true; this._render(); }
+    };
+    fr.onload = async () => done(await this._toData(fr.result, { force: true })); // shrink: phone photos are far too big to store
+    fr.onerror = () => done(null);
+    fr.readAsDataURL(file);
+  }
   async _chooseItem(d, it) {
-    const img = it._img || (it.thumbnail ? await this._signed(it.thumbnail) : null) || d.capImg || null;
+    const img = it._img || (it.thumbnail ? await this._signed(it.thumbnail) : null) || null;
     await this._choose(d, { id: it.media_content_id, type: it.media_content_type, title: it.title, name: it.title, cls: it.media_class, sub: "", img });
   }
   async _signed(t) {
@@ -226,44 +299,6 @@ class SonosSelectorCard extends HTMLElement {
       return t.startsWith("/") ? this._hass.hassUrl(t) : t;
     } catch (_) { return null; }
   }
-  async _findContainer(names) {
-    if (!names.length) return null;
-    const browse = (id, type) => {
-      const m = { type: "media_player/browse_media", entity_id: this._config.entity };
-      if (type) { m.media_content_id = id || ""; m.media_content_type = type; } // Sonos "Favorites" has an empty id
-      return this._hass.callWS(m);
-    };
-    const root = await browse();
-    const queue = (root.children || []).filter((c) => /favorit|playlist|librar/i.test(c.title + " " + c.media_content_id));
-    const norm = (x) => (x || "").trim().toLowerCase();
-    const matches = (t) => names.some((n) => t === n || (n.length > 3 && (t.includes(n) || n.includes(t)) && t.length > 3));
-    let best = null;
-    for (let depth = 0; queue.length && depth < 40; depth++) {
-      const n = queue.shift();
-      if (n.can_expand) {
-        let r; try { r = await browse(n.media_content_id, n.media_content_type); } catch (_) { continue; }
-        for (const c of r.children || []) {
-          const t = norm(c.title);
-          if (c.can_play && names.includes(t)) return { item: c, exact: true };
-          if (c.can_play && !best && matches(t)) best = c;
-          if (c.can_expand && (!/librar/i.test(n.title + n.media_content_id) || /playlist/i.test(c.title + c.media_content_id))) queue.push(c);
-        }
-      }
-    }
-    return best && { item: best, exact: false };
-  }
-  _useTrack() {
-    const a = this._state.attributes;
-    this._choose(this._dialog, {
-      id: a.media_content_id,
-      type: a.media_content_type || "music",
-      cls: "track",
-      title: a.media_channel || a.media_title || a.friendly_name,
-      sub: a.media_artist || "",
-      img: this._dialog?.capImg || (a.entity_picture ? this._hass.hassUrl(a.entity_picture) : null),
-    });
-  }
-
   // ---- render ----
   _render() {
     if (!this._hass || !this._config) return;
@@ -271,8 +306,10 @@ class SonosSelectorCard extends HTMLElement {
     if (!s) { this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px">Entity not found: ${esc(this._config.entity)}</div></ha-card>`; return; }
     const playing = s.state === "playing";
     const vol = Math.round((s.attributes.volume_level || 0) * 100);
+    const at = s.attributes, inQueue = at.queue_position > 0 && at.queue_size > 0;
+    const live = playing || s.state === "paused";
     const btns = this._presets.map((p, i) => `
-      <div class="slot ${p ? "" : "empty"} ${p && p.gfx === false ? "txt" : ""} ${this._isActive(p) ? "active" : ""}" data-i="${i}"
+      <div class="slot ${p ? "" : "empty"} ${p && p.gfx === false ? "txt" : ""} ${this._isActive(p) ? "active" : ""} ${this._starting === i ? "wait" : ""}" data-i="${i}"
         role="button" tabindex="0" aria-label="${esc(p ? p.title : `Empty button ${i + 1}`)}" title="${p ? "" : "Hold to set"}">
         ${p && p.gfx !== false ? (p.img ? `<img src="${esc(p.img)}" alt="">` : `<div class="bigic">${icon(kindIcon(p.cls, p.type, p.title), 64)}</div>`) : ""}
         <div class="lbl">${p ? `<b>${esc(p.title)}</b><span>${esc(p.sub)}</span>` : icon(ICONS.plus, 32) + "<span>Hold to set</span>"}</div>
@@ -298,9 +335,6 @@ class SonosSelectorCard extends HTMLElement {
         .slot.txt { align-items: center; justify-content: center; text-align: center; background: var(--primary-color); color: var(--text-primary-color, #fff); }
         .slot.txt .lbl { align-items: center; background: none; }
         .slot.txt .lbl b { white-space: normal; font-size: 1.15em; }
-        .edit { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--divider-color); }
-        .edit input[type=text] { padding: 8px; border-radius: 8px; border: 1px solid var(--divider-color); background: transparent; color: var(--primary-text-color); font-size: 1em; }
-        .edit label { display: flex; align-items: center; gap: 8px; }
         .slot.empty { align-items: center; justify-content: center; color: var(--secondary-text-color); border: 2px dashed var(--divider-color); }
         .slot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
         .lbl { position: relative; width: 100%; padding: 8px; box-sizing: border-box; display: flex; flex-direction: column; }
@@ -308,14 +342,50 @@ class SonosSelectorCard extends HTMLElement {
         .slot.empty .lbl { align-items: center; }
         .lbl b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .lbl span { font-size: .75em; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .ctl { display: flex; align-items: center; gap: 14px; margin-top: 14px; padding: 0 4px; }
-        .pp { width: 48px; height: 48px; border-radius: 50%; border: none; cursor: pointer; flex: none;
-          background: var(--primary-color); color: var(--text-primary-color, #fff); display: flex; align-items: center; justify-content: center; }
-        .vol { flex: 1; display: flex; align-items: center; gap: 8px; color: var(--secondary-text-color); }
-        input[type=range] { -webkit-appearance: none; appearance: none; flex: 1; height: 36px; border-radius: 18px; margin: 0;
-          background: linear-gradient(to right, var(--primary-color) ${vol}%, var(--disabled-color, #bbb) ${vol}%); outline: none; cursor: pointer; }
-        input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 28px; height: 28px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
-        input[type=range]::-moz-range-thumb { width: 28px; height: 28px; border: none; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+        .slot.wait::after { content: ""; position: absolute; inset: 0; margin: auto; width: 44px; height: 44px; border-radius: 50%; box-sizing: border-box;
+          border: 4px solid rgba(255,255,255,.35); border-top-color: #fff; background: rgba(0,0,0,.35); animation: spin .8s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .np { display: flex; align-items: baseline; gap: 10px; margin: 14px 4px 0; min-height: 1.4em; }
+        .np .tt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .95em; }
+        .np .tt span, .np .cnt { color: var(--secondary-text-color); }
+        .np .cnt { flex: none; font-size: .85em; font-variant-numeric: tabular-nums; }
+        .ctl { display: flex; align-items: center; gap: 6px; margin-top: 8px; padding: 0 4px; }
+        .ctl button { border: none; border-radius: 50%; cursor: pointer; flex: none; padding: 0; display: flex; align-items: center; justify-content: center;
+          -webkit-tap-highlight-color: transparent; transition: transform .12s, background .2s; }
+        .ctl button:active { transform: scale(.92); }
+        .ctl button:focus-visible, .b:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+        .pp { width: 52px; height: 52px; background: var(--primary-color); color: var(--text-primary-color, #fff); box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+        .nx { width: 44px; height: 44px; background: transparent; color: var(--primary-text-color); }
+        .nx:hover { background: var(--secondary-background-color); }
+        .nx:disabled { opacity: .3; cursor: default; background: none; }
+        .vol { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; margin-left: 8px; color: var(--secondary-text-color); }
+        .vol svg { flex: none; }
+        #vol { --v: 0%; -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 44px; margin: 0; background: transparent; outline: none; cursor: pointer; }
+        #vol::-webkit-slider-runnable-track { height: 6px; border-radius: 3px;
+          background: linear-gradient(to right, var(--primary-color) var(--v), var(--divider-color, #ccc) var(--v)); }
+        #vol::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; margin-top: -7px; border-radius: 50%; border: none; background: var(--primary-color);
+          box-shadow: 0 1px 4px rgba(0,0,0,.35); transition: transform .12s; }
+        #vol:active::-webkit-slider-thumb { transform: scale(1.25); }
+        #vol::-moz-range-track { height: 6px; border-radius: 3px; background: var(--divider-color, #ccc); }
+        #vol::-moz-range-progress { height: 6px; border-radius: 3px; background: var(--primary-color); }
+        #vol::-moz-range-thumb { width: 20px; height: 20px; border: none; border-radius: 50%; background: var(--primary-color); box-shadow: 0 1px 4px rgba(0,0,0,.35); }
+        #vol:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--primary-color); outline-offset: 3px; }
+        .sec { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+        .sec + .sec { border-top: 1px solid var(--divider-color); }
+        .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+        .btns .b { flex: 1 1 130px; padding: 12px; }
+        .mini { width: 32px; height: 32px; border-radius: 6px; object-fit: cover; }
+        .cover { width: 140px; height: 140px; border-radius: 12px; object-fit: cover; align-self: center; display: flex; align-items: center; justify-content: center;
+          background: var(--secondary-background-color); color: var(--secondary-text-color); }
+        .hint { color: var(--secondary-text-color); font-size: .9em; }
+        .center { text-align: center; }
+        .fld { display: flex; flex-direction: column; gap: 4px; }
+        .fld input { padding: 12px; border-radius: 8px; border: 1px solid var(--divider-color); background: transparent; color: var(--primary-text-color); font: inherit; }
+        .tog { display: flex; align-items: center; justify-content: space-between; min-height: 36px; cursor: pointer; }
+        .tog input { width: 22px; height: 22px; margin: 0; accent-color: var(--primary-color); }
+        .bar { height: 4px; border-radius: 2px; overflow: hidden; background: var(--divider-color); }
+        .bar::after { content: ""; display: block; height: 100%; width: 40%; border-radius: 2px; background: var(--primary-color); animation: slide 1.1s ease-in-out infinite; }
+        @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
         .ov { position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 9; display: flex; align-items: center; justify-content: center; }
         .dlg { background: var(--card-background-color, #fff); color: var(--primary-text-color); width: min(480px, 94vw); max-height: 85vh;
           border-radius: 16px; display: flex; flex-direction: column; overflow: hidden; }
@@ -328,6 +398,7 @@ class SonosSelectorCard extends HTMLElement {
           display: flex; align-items: center; justify-content: center; color: var(--secondary-text-color); }
         .row .n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         button.b { border: 1px solid var(--divider-color); background: transparent; color: var(--primary-text-color); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+        button.b:disabled { opacity: .5; cursor: default; }
         button.b.pri { background: var(--primary-color); color: var(--text-primary-color, #fff); border: none; }
         .msg { padding: 16px; color: var(--secondary-text-color); }
         .err { color: var(--error-color); }
@@ -336,9 +407,14 @@ class SonosSelectorCard extends HTMLElement {
       <ha-card>
         ${this._config.title ? `<div class="title">${esc(this._config.title)}</div>` : ""}
         <div class="grid">${btns}</div>
+        <div class="np">
+          <div class="tt">${live && at.media_title ? `${esc(at.media_title)}${at.media_artist ? ` <span>· ${esc(at.media_artist)}</span>` : ""}` : ""}</div>
+          ${live && inQueue ? `<div class="cnt" title="Track ${at.queue_position} of ${at.queue_size}">${at.queue_position}/${at.queue_size}</div>` : ""}
+        </div>
         <div class="ctl">
-          <button class="pp" id="pp" title="Play/Pause">${icon(playing ? ICONS.pause : ICONS.play, 28)}</button>
-          <div class="vol">${icon(ICONS.vol, 20)}<input id="vol" type="range" min="0" max="100" value="${vol}"></div>
+          <button class="pp" id="pp" title="${playing ? "Pause" : "Play"}" aria-label="${playing ? "Pause" : "Play"}">${icon(playing ? ICONS.pause : ICONS.play, 30)}</button>
+          <button class="nx" id="nx" title="Next track" aria-label="Next track" ${live && (inQueue || at.media_duration) ? "" : "disabled"}>${icon(ICONS.next, 28)}</button>
+          <div class="vol">${icon(ICONS.vol, 20)}<input id="vol" type="range" min="0" max="100" value="${vol}" style="--v:${vol}%" aria-label="Volume"></div>
         </div>
         ${this._err ? `<div class="msg err">${esc(this._err)}</div>` : ""}
       </ha-card>
@@ -352,47 +428,73 @@ class SonosSelectorCard extends HTMLElement {
     }
   }
 
-  _editHtml() {
-    const d = this._dialog, p = this._presets[d.slot];
-    const label = d.label ?? p.title, gfx = d.gfx ?? p.gfx !== false;
-    return `<div class="edit"><b>Current: ${esc(p.title)}</b>
-      <input type="text" id="lbl" value="${esc(label)}" placeholder="Button text">
-      <label><input type="checkbox" id="gfx" ${gfx ? "checked" : ""}> Show picture/icon (otherwise text only)</label>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <label class="b" style="cursor:pointer">Own picture…<input type="file" id="pic" accept="image/*" hidden></label>
-        <button class="b" id="nopic">Remove picture</button>
-        <span style="font-size:.8em;color:var(--secondary-text-color)">${d.img === undefined ? "" : d.img ? "new picture chosen" : "picture removed"}${d.picErr ? " Couldn't read that picture." : ""}</span>
+  _menuHtml() {
+    const d = this._dialog, p = this._presets[d.slot], k = d.now?.kind;
+    const cap = (kind, label) => `<button class="b pri" data-cap="${kind}">${label}</button>`;
+    const buttons = { playlist: cap("playlist", "Capture Playlist") + cap("track", "Capture Track"), track: cap("track", "Capture Track"),
+      radio: cap("radio", "Capture Radio"), input: cap("input", "Capture Input") }[k];
+    return `
+      <div class="sec"><b>Capture what is playing now into this button</b>
+        ${!d.now ? `<div class="bar"></div>` : buttons ? `<div class="btns">${buttons}</div>`
+          : d.now.error ? `<div class="err">${esc(d.now.error)}</div>` : `<div class="hint">Nothing is playing. Start some music, then hold the button again.</div>`}
       </div>
-      <button class="b pri" id="saveapp">Save text &amp; style</button></div>`;
+      ${p ? `<div class="sec"><b>Change options for button</b>
+        <div class="btns">
+          <button class="b" id="delpic" ${p.img ? "" : "disabled"}>Delete current picture</button>
+          <button class="b" id="uppic">Upload new picture</button>
+          <button class="b" id="edit">Edit Options</button>
+        </div>
+        <input type="file" id="pic" accept="image/*" hidden>
+        ${d.picErr ? `<div class="err">Couldn't read that picture.</div>` : ""}
+        ${this._err ? `<div class="err">${esc(this._err)}</div>` : ""}
+      </div>` : ""}
+      <div class="sec"><div class="btns">
+        <button class="b" id="browse">Choose from library</button>
+        ${p ? `<button class="b" id="clear">Clear button</button>` : ""}
+      </div></div>`;
   }
-  _dialogHtml() {
+  _formHtml() {
+    const f = this._dialog.form;
+    if (f.loading) return `<div class="sec"><div>Loading…</div><div class="bar"></div><div class="btns"><button class="b" id="cancel">Cancel</button></div></div>`;
+    if (!f.edit && !f.data) return `<div class="sec"><div class="err">${esc(f.error)}</div><div class="btns"><button class="b" id="cancel">Back</button></div></div>`;
+    const tog = (id, label) => `<label class="tog">${label}<input type="checkbox" id="${id}" ${f[id] ? "checked" : ""}></label>`;
+    const sub = f.data?.count ? `${f.data.count} track${f.data.count === 1 ? "" : "s"}` : f.data?.artist || f.sub;
+    return `<div class="sec">
+      ${f.img ? `<img class="cover" src="${esc(f.img)}" alt="">` : `<div class="cover">${icon(kindIcon(f.kind, "", f.name), 64)}</div>`}
+      ${sub ? `<div class="hint center">${esc(sub)}</div>` : ""}
+      <label class="fld"><span class="hint">Name</span><input type="text" id="lbl" value="${esc(f.name)}" autocomplete="off"></label>
+      <div>${f.kind === "playlist" ? tog("shuffle", "Shuffle") + tog("repeat", "Repeat") : ""}${tog("gfx", "Show picture on button")}</div>
+      ${f.error ? `<div class="err">${esc(f.error)}</div>` : ""}
+      ${f.saving ? `<div class="bar"></div>` : ""}
+      <div class="btns">
+        <button class="b pri" id="save" ${f.saving || !f.name.trim() ? "disabled" : ""}>${f.saving ? "Saving…" : "Save"}</button>
+        <button class="b" id="cancel" ${f.saving ? "disabled" : ""}>Cancel</button>
+      </div></div>`;
+  }
+  _browseHtml() {
     const d = this._dialog;
-    const s = this._state;
-    const canCur = s.attributes.media_content_id && s.state !== "off" && s.state !== "idle";
-    let list;
-    if (d.loading) list = `<div class="msg">Loading…</div>`;
-    else if (d.error) list = `<div class="msg err">${esc(d.error)}</div>`;
-    else list = d.items.map((it, i) => `
+    if (d.loading) return `<div class="sec"><div class="bar"></div></div>`;
+    if (d.error) return `<div class="msg err">${esc(d.error)}</div>`;
+    return d.items.map((it, i) => `
       <div class="row" data-k="${i}">
         ${it._img ? `<img class="th" src="${esc(it._img)}" alt="">` : `<div class="th">${icon(it.can_expand ? ICONS.folder : ICONS.music, 22)}</div>`}
         <div class="n">${esc(it.title)}</div>
         ${it.can_play ? `<button class="b pri" data-pick="${i}">Select</button>` : ""}
       </div>`).join("") || `<div class="msg">Nothing here.</div>`;
-    return `<div class="ov" id="ov"><div class="dlg">
+  }
+  _dialogHtml() {
+    const d = this._dialog, p = this._presets[d.slot], f = d.form;
+    const title = d.view === "browse" ? d.stack[d.stack.length - 1]?.title || "Choose from library"
+      : d.view === "form" ? (f.edit ? "Edit Options" : { playlist: "Capture Playlist", track: "Capture Track", radio: "Capture Radio", input: "Capture Input" }[f.kind])
+      : `Button ${d.slot + 1}${p ? " · " + p.title : ""}`;
+    return `<div class="ov" id="ov"><div class="dlg" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <div class="dh">
-        ${d.stack.length ? `<button class="b" id="back" ${d.busy ? "disabled" : ""}>${icon(ICONS.back, 18)}</button>` : ""}
-        <div class="t">Slot ${d.slot + 1}${d.stack.length ? " · " + esc(d.stack[d.stack.length - 1].title) : ""}</div>
-        <button class="b" id="close">✕</button>
+        ${d.view === "browse" ? `<button class="b" id="back" aria-label="Back">${icon(ICONS.back, 18)}</button>` : ""}
+        ${d.view === "menu" && p?.img ? `<img class="mini" src="${esc(p.img)}" alt="">` : ""}
+        <div class="t">${esc(title)}</div>
+        <button class="b" id="close" aria-label="Close">✕</button>
       </div>
-      <div class="dl">
-        ${d.busy ? `<div class="msg">Saving what's playing…</div>` : `
-        ${!d.stack.length && this._presets[d.slot] ? this._editHtml() : ""}
-        ${!d.stack.length && canCur ? `<div class="row" id="cur"><div class="th">${icon(ICONS.play, 22)}</div>
-          <div class="n"><b>Use what's playing now</b><br><small>${esc(s.attributes.media_title || "")}</small></div></div>` : ""}
-        ${d.note && !d.stack.length ? `<div class="msg">${esc(d.note)}</div>` + (d.suggest ? `<div class="row" id="suggest"><div class="th">${icon(ICONS.radio, 22)}</div><div class="n">Save "${esc(d.suggest.title)}"</div></div>` : "") + (canCur ? `<div class="row" id="track"><div class="th">${icon(ICONS.music, 22)}</div><div class="n">Save current track only</div></div>` : "") : ""}
-        ${list}`}
-      </div>
-      <div class="df">${this._presets[d.slot] && !d.busy ? `<button class="b" id="clear">Clear slot</button>` : ""}</div>
+      <div class="dl">${d.view === "menu" ? this._menuHtml() : d.view === "form" ? this._formHtml() : this._browseHtml()}</div>
     </div></div>`;
   }
 
@@ -407,7 +509,7 @@ class SonosSelectorCard extends HTMLElement {
         timer = setTimeout(() => { down = false; this._pressing = false; this._openDialog(i); }, LONG_MS);
       };
       const end = () => { clearTimeout(timer); down = this._pressing = false; };
-      const tap = () => { const p = this._presets[i]; p ? this._play(p) : this._openDialog(i); };
+      const tap = () => { const p = this._presets[i]; p ? this._play(p, i) : this._openDialog(i); };
       el.addEventListener("pointerdown", start);
       el.addEventListener("pointerup", () => { const tapped = down; end(); if (tapped) tap(); });
       el.addEventListener("keydown", (e) => { // Enter/Space plays, Shift+Enter or the menu key configures
@@ -420,12 +522,14 @@ class SonosSelectorCard extends HTMLElement {
     });
     r.getElementById("pp").addEventListener("click", () =>
       this._hass.callService("media_player", "media_play_pause", { entity_id: this._config.entity }));
+    r.getElementById("nx").addEventListener("click", () =>
+      this._hass.callService("media_player", "media_next_track", { entity_id: this._config.entity }));
     const v = r.getElementById("vol");
     v.addEventListener("pointerdown", () => (this._drag = true));
     // "change" doesn't fire when the value ends up unchanged, so release on pointer end too.
     ["pointerup", "pointercancel"].forEach((ev) => v.addEventListener(ev, () => setTimeout(() => (this._drag = false))));
     v.addEventListener("input", () => {
-      v.style.background = `linear-gradient(to right, var(--primary-color) ${v.value}%, var(--disabled-color, #bbb) ${v.value}%)`;
+      v.style.setProperty("--v", v.value + "%");
     });
     v.addEventListener("change", () => {
       this._hass.callService("media_player", "volume_set", { entity_id: this._config.entity, volume_level: v.value / 100 });
@@ -434,39 +538,26 @@ class SonosSelectorCard extends HTMLElement {
 
     if (!this._dialog) return;
     const d = this._dialog;
-    r.getElementById("close").onclick = () => { this._dialog = null; this._render(); };
-    r.getElementById("ov").onclick = (e) => { if (e.target.id === "ov") { this._dialog = null; this._render(); } };
-    const back = r.getElementById("back");
-    if (back) back.onclick = () => { d.stack.pop(); this._browse(); };
-    const lbl = r.getElementById("lbl");
-    if (lbl) {
-      lbl.oninput = () => (d.label = lbl.value);
-      r.getElementById("gfx").onchange = (e) => (d.gfx = e.target.checked);
-      r.getElementById("pic").onchange = (e) => {
-        const f = e.target.files[0]; if (!f) return;
-        const fr = new FileReader();
-        fr.onload = async () => { 
-          const img = await this._toData(fr.result, { force: true }); // shrink: phone photos are far too big to store
-          if (img) d.img = img;
-          d.picErr = !img;
-          if (this._dialog === d) this._render();
-         };
-        fr.readAsDataURL(f);
-      };
-      r.getElementById("nopic").onclick = () => { d.img = null; d.picErr = false; this._render(); };
-      r.getElementById("saveapp").onclick = () => {
-        const p = this._presets[d.slot];
-        this._choose(d, { ...p, img: d.img === undefined ? p.img : d.img, title: (d.label ?? p.title).trim() || p.title, gfx: d.gfx ?? p.gfx !== false });
-      };
-    }
-    const trk = r.getElementById("track");
-    if (trk) trk.onclick = () => this._useTrack();
-    const sug = r.getElementById("suggest");
-    if (sug) sug.onclick = () => this._chooseItem(d, d.suggest);
-    const cur = r.getElementById("cur");
-    if (cur) cur.onclick = () => this._useCurrent();
-    const clr = r.getElementById("clear");
-    if (clr) clr.onclick = () => this._choose(d, null);
+    const on = (id, fn, ev = "onclick") => { const el = r.getElementById(id); if (el) el[ev] = fn; };
+    on("close", () => this._closeDialog());
+    on("ov", (e) => { if (e.target.id === "ov") this._closeDialog(); });
+    on("ov", (e) => { if (e.key === "Escape") this._closeDialog(); }, "onkeydown");
+    // menu
+    r.querySelectorAll("[data-cap]").forEach((el) => (el.onclick = () => this._openCapture(el.dataset.cap)));
+    on("delpic", () => this._setPicture(null));
+    on("uppic", () => r.getElementById("pic").click());
+    on("pic", (e) => this._upload(e.target.files[0]), "onchange");
+    on("edit", () => this._openEdit());
+    on("browse", () => this._setView("browse"));
+    on("clear", () => this._choose(d, null));
+    // capture / edit form
+    on("lbl", (e) => { d.form.name = e.target.value; r.getElementById("save").disabled = !d.form.name.trim() || !!d.form.saving; }, "oninput");
+    on("lbl", (e) => { if (e.key === "Enter") this._saveForm(); }, "onkeydown");
+    ["shuffle", "repeat", "gfx"].forEach((id) => on(id, (e) => (d.form[id] = e.target.checked), "onchange"));
+    on("save", () => this._saveForm());
+    on("cancel", () => this._setView("menu"));
+    // library
+    on("back", () => { if (d.stack.length) { d.stack.pop(); this._browse(); } else this._setView("menu"); });
     r.querySelectorAll(".row[data-k]").forEach((row) => {
       row.onclick = (e) => {
         const it = d.items[+row.dataset.k];
