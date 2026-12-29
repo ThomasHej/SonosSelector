@@ -22,8 +22,10 @@ title: Living room   # optional
   - **Capture Playlist / Capture Track** (or **Capture Radio**) - shows the name and picture of what is playing. Change the
     name, choose shuffle and repeat (playlists, both on by default) and press **Save**. A playlist is saved on Sonos as
     `HA: <name>` (numbered if the name is taken); its picture is a 2x2 collage of the first four covers.
-  - **Delete current picture**, **Upload new picture**, or **Edit Options** (name, shuffle, repeat, show picture).
-  - **Choose from library** - browse your Sonos favorites and library. **Clear button** empties it.
+    Not happy with it? **Select another picture** makes a new one from four other random covers.
+  - **Select from Library** - paste a Spotify link (*Share > Copy link* on a playlist, album or track), or pick one of your
+    Sonos favorites or playlists. *More sources in Home Assistant* opens HA's media browser (radio, local music, ...).
+  - **Delete current picture**, **Upload new picture**, **Edit Options** (name, picture, shuffle, repeat) or **Clear button**.
 - Below the buttons: play/pause, next track, volume, and the position in the queue (`3/10`).
 
 Shuffle queues the tracks in a new random order on every tap, so the position counts 1/10, 2/10, ...

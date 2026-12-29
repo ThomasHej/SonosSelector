@@ -6,7 +6,7 @@ Background for anyone (including future you) picking up this project.
 
 One repo, installed in Home Assistant's Marketplace (the former HACS, built into HA from 2026.11) as an **Integration**:
 
-- `custom_components/sonos_selector/` - Python integration. It serves the card JS itself (static path + `add_extra_js_url`), so no Lovelace resource is needed. It exposes websocket commands `sonos_selector/` `now`, `preview`, `capture`, `remove`, `play` and `active`. Never name a field `id`: HA uses it for the message number.
+- `custom_components/sonos_selector/` - Python integration. It serves the card JS itself (static path + `add_extra_js_url`), so no Lovelace resource is needed. It exposes websocket commands `sonos_selector/` `now`, `library`, `preview`, `picture`, `capture`, `remove`, `play` and `active`. Never name a field `id`: HA uses it for the message number.
 - `custom_components/sonos_selector/www/sonos-selector-card.js` - the dashboard card (4 presets, play/pause, volume).
 - `capture.py` - blocking SoCo + Pillow code, run in an executor. Deliberately free of HA imports so it can be tested standalone against a speaker.
 
@@ -19,7 +19,10 @@ History: the first version was an integration (speaker grouping card), then a pu
 - Our playlists are named `HA: <name>`, numbered (`HA: <name> (2)`) if taken. Capture never overwrites. Captured presets are marked `own: true`; when one is replaced or cleared, the card first stores the presets and then removes the old playlist, unless another button on the card uses it. Only playlists with the `HA: ` prefix can be removed, so the user's own Sonos playlists are safe.
 - Up to v0.5 the prefix was `SS: `. Those presets still play, but their playlists are never deleted automatically.
 - Radio/line-in has no queue (`CurrentURI` is not `x-rincon-queue:...`). We store `CurrentURI` and `CurrentURIMetaData` from `GetMediaInfo` and replay them with `SetAVTransportURI`. A track stores its uri and metadata the same way.
-- With Sonos' own shuffle the queue position is the track's place in the *original* order. To count 1, 2, 3... `play_playlist` queues the tracks in random order with shuffle off: 16 tracks (the Sonos limit per call), start playing, then the rest. HA then no longer knows the playlist name, so the integration remembers which preset it started (`active`, in memory only).
+- With Sonos' own shuffle the queue position is the track's place in the *original* order. To count 1, 2, 3... `play` queues the tracks in random order with shuffle off: 16 tracks (the Sonos limit per call), start playing, then the rest. HA then no longer knows the playlist name, so the integration remembers which preset it started (`active`, in memory only).
+- Preset kinds: `playlist` (saved Sonos playlist), `container` (favorite playlist/album: uri + `resource_meta_data`), `link` (Spotify, via SoCo's `ShareLinkPlugin`), `track`, `radio`, `input`. Without a kind it is a plain `play_media` pick from HA's media browser. Containers and links are queued once to read their tracks, then re-queued shuffled.
+- Spotify names and covers come from `open.spotify.com/oembed`, which needs no login but doesn't know private playlists.
+- Copying a cross-origin picture through a canvas needs `crossOrigin = "anonymous"` on the image; without it the canvas is tainted and the picture is lost.
 - Speakers are slow at serving covers (measured about 2 s each), hence the progress bar in the capture dialog.
 - Browsing: the *Favorites* folder has an **empty** `media_content_id`. Code must test for the type, not for a truthy id, or it re-browses the root.
 - Artwork: every queue item has its own cover at `http://<speaker>:1400/getaa?...`. Sonos playlists have **no** cover and Spotify's playlist cover is not available. So the picture is a 2x2 collage of the first 4 covers (single cover for non-queue), built server-side, stored on the button as a ~30 kB base64 JPEG. Signed/proxy URLs expire, so the card never stores URLs, only data URLs.
@@ -37,4 +40,4 @@ SoCo can be driven straight against a speaker (`pip install soco pillow requests
 ## Ideas not done
 
 - Per-button volume or target-group preset.
-- Spotify share-link input (`play_media` with an `open.spotify.com` link) as an alternative to capturing a queue.
+- Browsing the user's own Spotify playlists. Needs a login: either HA's Spotify integration (its folder then appears under *More sources*, and picks are converted to share links) or linking Sonos' Spotify service through SoCo (`MusicService`, AppLink).

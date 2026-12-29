@@ -25,6 +25,10 @@ const kindIcon = (cls, type, title) => {
 };
 // Presets captured by v0.6 have no kind; anything else without one was picked from the library.
 const kindOf = (p) => p.kind || (p.own ? "playlist" : null);
+// Kinds with several tracks, so shuffle and repeat make sense.
+const isList = (kind, id) => ["playlist", "container"].includes(kind) || (kind === "link" && !/\/(track|episode)\//.test(id || ""));
+// Folders in HA's media browser that have no music for Sonos.
+const NO_MUSIC = /^media-source:\/\/(ai_task|camera|image|image_upload|shelly|tts)\b/;
 const SLOTS = 4;
 const LONG_MS = 600;
 
@@ -179,6 +183,7 @@ class SonosSelectorCard extends HTMLElement {
     d.view = view; d.form = null;
     this._render();
     if (view === "browse") { d.stack = []; this._browse(); }
+    if (view === "library") this._loadLibrary();
   }
   async _browse() {
     const d = this._dialog;
@@ -191,6 +196,8 @@ class SonosSelectorCard extends HTMLElement {
       const msg = { type: "media_player/browse_media", entity_id: this._config.entity };
       if (top) { msg.media_content_id = top.id; msg.media_content_type = top.type; }
       items = (await this._hass.callWS(msg)).children || [];
+      // Favorites have their own page; hide what can't hold music for Sonos.
+      if (!top) items = items.filter((x) => x.media_content_type !== "favorites" && !NO_MUSIC.test(x.media_content_id));
     } catch (e) { error = e.message || String(e); }
     if (this._dialog !== d || d.seq !== seq) return; // closed, or another folder was opened
     d.items = items; d.error = error; d.loading = false;
@@ -212,7 +219,14 @@ class SonosSelectorCard extends HTMLElement {
     if (!url) return null;
     if (url.startsWith("data:") && !force) return url; // already one of our small copies
     try {
-      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+      const load = (cors) => new Promise((res, rej) => { const i = new Image(); if (cors) i.crossOrigin = "anonymous"; i.onload = () => res(i); i.onerror = rej; i.src = url; });
+      const own = url.startsWith("data:") || new URL(url, location.href).origin === new URL(this._hass.hassUrl("/"), location.href).origin;
+      let img;
+      try { img = await load(true); } catch (e) {
+        if (own) throw e;
+        await load(false); // it shows, but the site doesn't allow copying: link to it instead
+        return url;
+      }
       const k = Math.min(1, size / Math.max(img.width, img.height));
       const c = document.createElement("canvas");
       c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
@@ -229,16 +243,20 @@ class SonosSelectorCard extends HTMLElement {
     await this._store(d.slot, p);
   }
   // Capture: load name and picture first; nothing is stored until Save.
-  async _openCapture(kind) {
+  // Also used for library picks: ref is then the favorite, playlist or link.
+  async _openCapture(kind, ref = "", from = "menu") {
     const d = this._dialog, a = this._state.attributes;
-    const f = (d.form = { kind, loading: true, name: "", shuffle: true, repeat: true, gfx: true });
+    const f = (d.form = { kind, from, pick: !!ref, loading: true, name: "", shuffle: true, repeat: true, gfx: true });
     d.view = "form";
     this._render();
     const active = this._presets.find((p) => p && this._isActive(p));
     const hint = kind === "playlist" ? a.media_playlist || active?.title : kind === "track" ? a.media_title : a.media_channel || a.source;
     try {
-      f.data = await this._ws("preview", { kind, name: hint || "" });
+      f.data = await this._ws("preview", { kind, name: hint || "", ref });
+      f.kind = f.data.kind;
       f.name = f.data.title;
+      f.arts = f.data.arts;
+      f.pictureOf = kind === "saved" ? ref : "";
       f.img = f.data.image;
     } catch (e) { f.error = e.message || String(e); }
     f.loading = false;
@@ -247,18 +265,19 @@ class SonosSelectorCard extends HTMLElement {
   _openEdit() {
     const d = this._dialog, p = this._presets[d.slot];
     d.view = "form";
-    d.form = { edit: true, kind: kindOf(p), name: p.title, img: p.img, sub: p.sub,
+    d.form = { edit: true, from: "menu", kind: kindOf(p), id: p.id, pictureOf: kindOf(p) === "playlist" ? p.id : "", name: p.title, img: p.img, sub: p.sub,
       shuffle: p.shuffle !== false, repeat: p.repeat !== false, gfx: p.gfx !== false };
     this._render();
   }
   async _saveForm() {
     const d = this._dialog, f = d.form, entity = this._config.entity;
-    if (f.saving || f.loading || !f.name.trim()) return;
-    const title = f.name.trim(), play = f.kind === "playlist" ? { shuffle: f.shuffle, repeat: f.repeat } : {};
-    if (f.edit) { await this._choose(d, { ...this._presets[d.slot], title, gfx: f.gfx, ...play }); return; }
-    if (f.kind !== "playlist") {
-      await this._choose(d, { kind: f.kind, id: f.data.uri, meta: f.data.meta, type: "music", title, name: f.data.title,
-        cls: f.kind === "radio" ? "radio" : "track", sub: f.data.artist || "", img: f.img, gfx: f.gfx });
+    if (f.saving || f.loading || f.picking || !f.name.trim()) return;
+    const title = f.name.trim(), play = isList(f.kind, f.id || f.data?.uri) ? { shuffle: f.shuffle, repeat: f.repeat } : {};
+    if (f.edit) { await this._choose(d, { ...this._presets[d.slot], title, img: f.img, gfx: f.gfx, ...play }); return; }
+    if (f.pick || f.kind !== "playlist") {
+      const x = f.data, cls = x.cls || { radio: "radio", track: "track", input: "radio" }[f.kind] || (/album/i.test(x.sub) ? "album" : "playlist");
+      await this._choose(d, { ...(f.kind ? { kind: f.kind, meta: x.meta || "" } : {}), id: x.uri, type: x.type || "music", title, name: x.title,
+        cls, sub: f.kind === "track" ? x.sub || "" : "", img: f.img, gfx: f.gfx, ...play });
       return;
     }
     f.saving = true; f.error = null;
@@ -289,9 +308,35 @@ class SonosSelectorCard extends HTMLElement {
     fr.onerror = () => done(null);
     fr.readAsDataURL(file);
   }
-  async _chooseItem(d, it) {
-    const img = it._img || (it.thumbnail ? await this._signed(it.thumbnail) : null) || null;
-    await this._choose(d, { id: it.media_content_id, type: it.media_content_type, title: it.title, name: it.title, cls: it.media_class, sub: "", img });
+  async _loadLibrary() {
+    const d = this._dialog;
+    if (d.lib) return;
+    d.libErr = null;
+    try { d.lib = await this._ws("library"); } catch (e) { d.libErr = e.message || String(e); }
+    if (this._dialog === d && d.view === "library") this._render();
+  }
+  // Something picked in HA's own media browser.
+  async _pickBrowsed(it) {
+    const d = this._dialog, m = /spotify[:/]+(playlist|album|track)[:/](\w+)/.exec(it.media_content_id);
+    if (m) { this._openCapture("link", `https://open.spotify.com/${m[1]}/${m[2]}`, "browse"); return; }
+    const f = (d.form = { pick: true, kind: null, from: "browse", loading: true, name: it.title, gfx: true,
+      data: { title: it.title, uri: it.media_content_id, type: it.media_content_type, cls: it.media_class } });
+    d.view = "form";
+    this._render();
+    f.img = await this._toData(it._img || (it.thumbnail ? await this._signed(it.thumbnail) : null));
+    f.loading = false;
+    if (this._dialog === d && d.form === f) this._render();
+  }
+  async _newPicture() {
+    const d = this._dialog, f = d.form;
+    f.picking = true; f.error = null;
+    this._render();
+    try {
+      const r = await this._ws("picture", { playlist: f.pictureOf || "", exclude: f.arts || [] });
+      if (r.image) { f.img = r.image; f.arts = r.arts; } else f.error = "Couldn't find any covers.";
+    } catch (e) { f.error = e.message || String(e); }
+    f.picking = false;
+    if (this._dialog === d && d.form === f) this._render();
   }
   async _signed(t) {
     try {
@@ -382,7 +427,27 @@ class SonosSelectorCard extends HTMLElement {
         .fld { display: flex; flex-direction: column; gap: 4px; }
         .fld input { padding: 12px; border-radius: 8px; border: 1px solid var(--divider-color); background: transparent; color: var(--primary-text-color); font: inherit; }
         .tog { display: flex; align-items: center; justify-content: space-between; min-height: 36px; cursor: pointer; }
-        .tog input { width: 22px; height: 22px; margin: 0; accent-color: var(--primary-color); }
+        .tog input { -webkit-appearance: none; appearance: none; position: relative; flex: none; width: 44px; height: 24px; margin: 0; border-radius: 12px; cursor: pointer;
+          background: var(--switch-unchecked-track-color, var(--disabled-color, #bdbdbd)); transition: background .2s; }
+        .tog input::before { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff;
+          box-shadow: 0 1px 3px rgba(0,0,0,.4); transition: transform .2s; }
+        .tog input:checked { background: var(--switch-checked-track-color, var(--primary-color)); }
+        .tog input:checked::before { transform: translateX(20px); }
+        .tog input:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+        .mid { align-self: center; }
+        .paste { display: flex; gap: 8px; }
+        .paste input { flex: 1; min-width: 0; padding: 12px; border-radius: 8px; border: 1px solid var(--divider-color); background: transparent; color: var(--primary-text-color); font: inherit; }
+        .grp { display: flex; flex-direction: column; gap: 8px; }
+        .grp > b { font-weight: 500; font-size: .9em; color: var(--secondary-text-color); }
+        .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 12px; }
+        .tile { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 0; border: none; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+        .tile[hidden] { display: none; }
+        .tile .pic { position: relative; width: 100%; aspect-ratio: 1; margin-bottom: 4px; border-radius: 10px; overflow: hidden; display: flex; align-items: center; justify-content: center;
+          background: var(--secondary-background-color); color: var(--secondary-text-color); }
+        .tile .pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .tile b, .tile span { width: 100%; font-size: .85em; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .tile span { font-weight: 400; color: var(--secondary-text-color); }
+        .tile:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 3px; border-radius: 10px; }
         .bar { height: 4px; border-radius: 2px; overflow: hidden; background: var(--divider-color); }
         .bar::after { content: ""; display: block; height: 100%; width: 40%; border-radius: 2px; background: var(--primary-color); animation: slide 1.1s ease-in-out infinite; }
         @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
@@ -432,44 +497,72 @@ class SonosSelectorCard extends HTMLElement {
     const d = this._dialog, p = this._presets[d.slot], k = d.now?.kind;
     const cap = (kind, label) => `<button class="b pri" data-cap="${kind}">${label}</button>`;
     const buttons = { playlist: cap("playlist", "Capture Playlist") + cap("track", "Capture Track"), track: cap("track", "Capture Track"),
-      radio: cap("radio", "Capture Radio"), input: cap("input", "Capture Input") }[k];
+      radio: cap("radio", "Capture Radio"), input: cap("input", "Capture Input") }[k] || "";
     return `
       <div class="sec"><b>Capture what is playing now into this button</b>
-        ${!d.now ? `<div class="bar"></div>` : buttons ? `<div class="btns">${buttons}</div>`
-          : d.now.error ? `<div class="err">${esc(d.now.error)}</div>` : `<div class="hint">Nothing is playing. Start some music, then hold the button again.</div>`}
+        ${!d.now ? `<div class="bar"></div>` : d.now.error ? `<div class="err">${esc(d.now.error)}</div>`
+          : buttons ? "" : `<div class="hint">Nothing is playing right now, but you can select from the library.</div>`}
+        <div class="btns">${buttons}<button class="b pri" id="library">Select from Library</button></div>
       </div>
       ${p ? `<div class="sec"><b>Change options for button</b>
         <div class="btns">
           <button class="b" id="delpic" ${p.img ? "" : "disabled"}>Delete current picture</button>
           <button class="b" id="uppic">Upload new picture</button>
           <button class="b" id="edit">Edit Options</button>
+          <button class="b" id="clear">Clear button</button>
         </div>
         <input type="file" id="pic" accept="image/*" hidden>
         ${d.picErr ? `<div class="err">Couldn't read that picture.</div>` : ""}
         ${this._err ? `<div class="err">${esc(this._err)}</div>` : ""}
-      </div>` : ""}
-      <div class="sec"><div class="btns">
-        <button class="b" id="browse">Choose from library</button>
-        ${p ? `<button class="b" id="clear">Clear button</button>` : ""}
-      </div></div>`;
+      </div>` : ""}`;
   }
   _formHtml() {
     const f = this._dialog.form;
     if (f.loading) return `<div class="sec"><div>Loading…</div><div class="bar"></div><div class="btns"><button class="b" id="cancel">Cancel</button></div></div>`;
     if (!f.edit && !f.data) return `<div class="sec"><div class="err">${esc(f.error)}</div><div class="btns"><button class="b" id="cancel">Back</button></div></div>`;
-    const tog = (id, label) => `<label class="tog">${label}<input type="checkbox" id="${id}" ${f[id] ? "checked" : ""}></label>`;
-    const sub = f.data?.count ? `${f.data.count} track${f.data.count === 1 ? "" : "s"}` : f.data?.artist || f.sub;
+    const tog = (id, label) => `<label class="tog">${label}<input type="checkbox" role="switch" id="${id}" ${f[id] ? "checked" : ""}></label>`;
+    const sub = f.data?.count ? `${f.data.count} track${f.data.count === 1 ? "" : "s"}` : f.data?.sub || f.sub;
     return `<div class="sec">
       ${f.img ? `<img class="cover" src="${esc(f.img)}" alt="">` : `<div class="cover">${icon(kindIcon(f.kind, "", f.name), 64)}</div>`}
+      ${f.kind === "playlist" ? `<button class="b mid" id="newpic" ${f.picking || f.saving ? "disabled" : ""}>${f.picking ? "Finding covers…" : "Select another picture"}</button>` : ""}
+      ${f.picking ? `<div class="bar"></div>` : ""}
       ${sub ? `<div class="hint center">${esc(sub)}</div>` : ""}
       <label class="fld"><span class="hint">Name</span><input type="text" id="lbl" value="${esc(f.name)}" autocomplete="off"></label>
-      <div>${f.kind === "playlist" ? tog("shuffle", "Shuffle") + tog("repeat", "Repeat") : ""}${tog("gfx", "Show picture on button")}</div>
+      <div>${isList(f.kind, f.id || f.data?.uri) ? tog("shuffle", "Shuffle") + tog("repeat", "Repeat") : ""}${tog("gfx", "Show picture on button")}</div>
       ${f.error ? `<div class="err">${esc(f.error)}</div>` : ""}
       ${f.saving ? `<div class="bar"></div>` : ""}
       <div class="btns">
-        <button class="b pri" id="save" ${f.saving || !f.name.trim() ? "disabled" : ""}>${f.saving ? "Saving…" : "Save"}</button>
+        <button class="b pri" id="save" ${f.saving || f.picking || !f.name.trim() ? "disabled" : ""}>${f.saving ? "Saving…" : "Save"}</button>
         <button class="b" id="cancel" ${f.saving ? "disabled" : ""}>Cancel</button>
       </div></div>`;
+  }
+  _libraryHtml() {
+    const d = this._dialog, q = (d.filter || "").trim().toLowerCase();
+    const tile = (it, i) => `<button class="tile" data-lib="${i}" data-name="${esc(it.title.toLowerCase())}" ${q && !it.title.toLowerCase().includes(q) ? "hidden" : ""}>
+      <div class="pic">${icon(kindIcon(it.kind === "container" ? it.sub : it.kind, "", ""), 40)}${it.thumb ? `<img src="${esc(it.thumb)}" alt="" loading="lazy">` : ""}</div>
+      <b>${esc(it.title)}</b><span>${esc(it.sub)}</span></button>`;
+    const group = (name, test) => {
+      const tiles = d.lib.map((it, i) => (test(it) ? tile(it, i) : "")).join("");
+      return tiles ? `<div class="grp"><b>${name}</b><div class="tiles">${tiles}</div></div>` : "";
+    };
+    const list = d.libErr ? `<div class="err">${esc(d.libErr)}</div>` : !d.lib ? `<div class="bar"></div>`
+      : (d.lib.length > 8 ? `<label class="fld"><input type="search" id="filter" placeholder="Search" aria-label="Search" value="${esc(d.filter || "")}"></label>` : "")
+        + (group("Playlists and albums", (x) => ["container", "playlist"].includes(x.kind)) + group("Radio", (x) => ["radio", "input"].includes(x.kind)) + group("Tracks", (x) => x.kind === "track")
+          || `<div class="hint">You have no Sonos favorites yet.</div>`);
+    return `<div class="sec"><b>From Spotify</b>
+        <div class="hint">In Spotify, open a playlist or album, choose Share → Copy link, and paste it here.</div>
+        <div class="paste"><input type="text" id="link" inputmode="url" autocomplete="off" aria-label="Spotify link" placeholder="https://open.spotify.com/playlist/…" value="${esc(d.link || "")}">
+          <button class="b pri" id="golink">Next</button></div>
+        ${d.linkErr ? `<div class="err">${esc(d.linkErr)}</div>` : ""}
+      </div>
+      <div class="sec"><b>Sonos favorites</b>${list}
+        <div class="hint">Playlists you add to favorites in the Sonos app show up here.</div></div>
+      <div class="sec"><div class="btns"><button class="b" id="browse">More sources in Home Assistant</button></div></div>`;
+  }
+  _openLink() {
+    const d = this._dialog, t = (d.link || "").trim();
+    d.linkErr = /spotify(\.com\/(intl-[\w-]+\/)?|:)(playlist|album|track|episode|show)[/:]\w+/.test(t) ? null : "That doesn't look like a Spotify playlist, album or track link.";
+    if (d.linkErr) this._render(); else this._openCapture("link", t, "library");
   }
   _browseHtml() {
     const d = this._dialog;
@@ -484,17 +577,18 @@ class SonosSelectorCard extends HTMLElement {
   }
   _dialogHtml() {
     const d = this._dialog, p = this._presets[d.slot], f = d.form;
-    const title = d.view === "browse" ? d.stack[d.stack.length - 1]?.title || "Choose from library"
-      : d.view === "form" ? (f.edit ? "Edit Options" : { playlist: "Capture Playlist", track: "Capture Track", radio: "Capture Radio", input: "Capture Input" }[f.kind])
+    const title = d.view === "browse" ? d.stack[d.stack.length - 1]?.title || "More sources"
+      : d.view === "library" ? "Select from Library"
+      : d.view === "form" ? (f.edit ? "Edit Options" : f.pick ? "Select from Library" : { playlist: "Capture Playlist", track: "Capture Track", radio: "Capture Radio", input: "Capture Input" }[f.kind])
       : `Button ${d.slot + 1}${p ? " · " + p.title : ""}`;
     return `<div class="ov" id="ov"><div class="dlg" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <div class="dh">
-        ${d.view === "browse" ? `<button class="b" id="back" aria-label="Back">${icon(ICONS.back, 18)}</button>` : ""}
+        ${["browse", "library"].includes(d.view) ? `<button class="b" id="back" aria-label="Back">${icon(ICONS.back, 18)}</button>` : ""}
         ${d.view === "menu" && p?.img ? `<img class="mini" src="${esc(p.img)}" alt="">` : ""}
         <div class="t">${esc(title)}</div>
         <button class="b" id="close" aria-label="Close">✕</button>
       </div>
-      <div class="dl">${d.view === "menu" ? this._menuHtml() : d.view === "form" ? this._formHtml() : this._browseHtml()}</div>
+      <div class="dl">${d.view === "menu" ? this._menuHtml() : d.view === "form" ? this._formHtml() : d.view === "library" ? this._libraryHtml() : this._browseHtml()}</div>
     </div></div>`;
   }
 
@@ -548,22 +642,37 @@ class SonosSelectorCard extends HTMLElement {
     on("uppic", () => r.getElementById("pic").click());
     on("pic", (e) => this._upload(e.target.files[0]), "onchange");
     on("edit", () => this._openEdit());
+    on("library", () => this._setView("library"));
     on("browse", () => this._setView("browse"));
+    on("link", (e) => (d.link = e.target.value), "oninput");
+    on("link", (e) => { if (e.key === "Enter") this._openLink(); }, "onkeydown");
+    on("golink", () => this._openLink());
+    on("filter", (e) => {
+      d.filter = e.target.value;
+      const q = d.filter.trim().toLowerCase();
+      r.querySelectorAll(".tile").forEach((t) => (t.hidden = !t.dataset.name.includes(q)));
+    }, "oninput");
+    r.querySelectorAll(".tile").forEach((el) => {
+      const it = d.lib[+el.dataset.lib], im = el.querySelector("img");
+      el.onclick = () => this._openCapture(it.source, it.ref, "library");
+      if (im) im.onerror = () => im.remove(); // the icon is behind it
+    });
     on("clear", () => this._choose(d, null));
     // capture / edit form
-    on("lbl", (e) => { d.form.name = e.target.value; r.getElementById("save").disabled = !d.form.name.trim() || !!d.form.saving; }, "oninput");
+    on("lbl", (e) => { d.form.name = e.target.value; r.getElementById("save").disabled = !d.form.name.trim() || !!d.form.saving || !!d.form.picking; }, "oninput");
     on("lbl", (e) => { if (e.key === "Enter") this._saveForm(); }, "onkeydown");
     ["shuffle", "repeat", "gfx"].forEach((id) => on(id, (e) => (d.form[id] = e.target.checked), "onchange"));
     on("save", () => this._saveForm());
-    on("cancel", () => this._setView("menu"));
-    // library
-    on("back", () => { if (d.stack.length) { d.stack.pop(); this._browse(); } else this._setView("menu"); });
+    on("cancel", () => { const to = d.form.from; if (to === "browse") { d.view = to; d.form = null; this._render(); } else this._setView(to); });
+    on("newpic", () => this._newPicture());
+    // HA's media browser
+    on("back", () => { if (d.stack.length) { d.stack.pop(); this._browse(); } else this._setView(d.view === "browse" ? "library" : "menu"); });
     r.querySelectorAll(".row[data-k]").forEach((row) => {
       row.onclick = (e) => {
         const it = d.items[+row.dataset.k];
         const pick = e.target.closest("[data-pick]");
         if (pick || (it.can_play && !it.can_expand)) {
-          this._chooseItem(d, it);
+          this._pickBrowsed(it);
         } else if (it.can_expand) {
           d.stack.push({ id: it.media_content_id, type: it.media_content_type, title: it.title });
           this._browse();

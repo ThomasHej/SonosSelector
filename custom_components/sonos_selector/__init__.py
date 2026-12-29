@@ -34,7 +34,16 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ]
     )
     frontend.add_extra_js_url(hass, f"{FRONTEND_URL}?v={VERSION}")
-    for command in (ws_now, ws_preview, ws_capture, ws_remove, ws_play, ws_active):
+    for command in (
+        ws_now,
+        ws_library,
+        ws_preview,
+        ws_picture,
+        ws_capture,
+        ws_remove,
+        ws_play,
+        ws_active,
+    ):
         websocket_api.async_register_command(hass, command)
     return True
 
@@ -83,15 +92,42 @@ async def ws_now(hass: HomeAssistant, connection, msg) -> None:
     {
         vol.Required("type"): "sonos_selector/preview",
         **_ENTITY,
-        vol.Required("kind"): vol.In(["playlist", "track", "radio", "input"]),
+        vol.Required("kind"): vol.In(
+            ["playlist", "track", "radio", "input", "favorite", "saved", "link"]
+        ),
         vol.Optional("name", default=""): str,
+        vol.Optional("ref", default=""): str,
     }
 )
 @websocket_api.async_response
 async def ws_preview(hass: HomeAssistant, connection, msg) -> None:
     """Get the name and picture for the capture dialog."""
-    result = await _run(hass, connection, msg, capture.preview, msg["kind"], msg["name"])
-    if result is not None:
+    args = (msg["kind"], msg["name"], msg["ref"])
+    if (result := await _run(hass, connection, msg, capture.preview, *args)) is not None:
+        connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "sonos_selector/library", **_ENTITY})
+@websocket_api.async_response
+async def ws_library(hass: HomeAssistant, connection, msg) -> None:
+    """List Sonos favorites and playlists."""
+    if (result := await _run(hass, connection, msg, capture.library)) is not None:
+        connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "sonos_selector/picture",
+        **_ENTITY,
+        vol.Optional("playlist", default=""): str,
+        vol.Optional("exclude", default=[]): [str],
+    }
+)
+@websocket_api.async_response
+async def ws_picture(hass: HomeAssistant, connection, msg) -> None:
+    """Make another random collage."""
+    args = (msg["playlist"], msg["exclude"])
+    if (result := await _run(hass, connection, msg, capture.picture, *args)) is not None:
         connection.send_result(msg["id"], result)
 
 
@@ -123,8 +159,10 @@ async def ws_remove(hass: HomeAssistant, connection, msg) -> None:
     {
         vol.Required("type"): "sonos_selector/play",
         **_ENTITY,
-        vol.Required("kind"): vol.In(["playlist", "track", "radio", "input"]),
-        vol.Required("preset_id"): str,  # playlist title, or the uri for the other kinds
+        vol.Required("kind"): vol.In(
+            ["playlist", "container", "link", "track", "radio", "input"]
+        ),
+        vol.Required("preset_id"): str,  # playlist title, or the uri/link for the other kinds
         vol.Optional("meta", default=""): str,
         vol.Optional("shuffle", default=True): bool,
         vol.Optional("repeat", default=True): bool,
@@ -133,11 +171,8 @@ async def ws_remove(hass: HomeAssistant, connection, msg) -> None:
 @websocket_api.async_response
 async def ws_play(hass: HomeAssistant, connection, msg) -> None:
     """Play a captured preset. Answers once music starts; a long queue is completed after that."""
-    if msg["kind"] == "playlist":
-        args = (capture.play_playlist, msg["preset_id"], msg["shuffle"], msg["repeat"])
-    else:
-        args = (capture.play_uri, msg["kind"], msg["preset_id"], msg["meta"])
-    if (result := await _run(hass, connection, msg, *args)) is None:
+    args = (msg["kind"], msg["preset_id"], msg["meta"], msg["shuffle"], msg["repeat"])
+    if (result := await _run(hass, connection, msg, capture.play, *args)) is None:
         return
     uris, fill = result
     hass.data.setdefault(DOMAIN, {})[msg["entity_id"]] = (
