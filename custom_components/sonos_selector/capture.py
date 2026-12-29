@@ -9,7 +9,10 @@ from urllib.parse import urljoin
 
 import requests
 
-from .const import PLAYLIST_PREFIX
+try:
+    from .const import PLAYLIST_PREFIX
+except ImportError:  # imported as a flat module when testing without HA
+    from const import PLAYLIST_PREFIX
 
 SIZE = 300
 
@@ -48,32 +51,58 @@ def build_image(ip: str, uris: list[str]) -> str | None:
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
+def _coordinator(ip: str):
+    import soco
+
+    speaker = soco.SoCo(ip)
+    return speaker.group.coordinator if speaker.group else speaker
+
+
+def _clean_title(name_hint: str) -> str:
+    """Turn the playing name into a title, undoing our own naming ("HA: Jazz (2)")."""
+    title = re.sub(r"\s+", " ", name_hint or "").strip()
+    if title.startswith(PLAYLIST_PREFIX):
+        title = re.sub(r" \(\d+\)$", "", title[len(PLAYLIST_PREFIX) :])
+    return title.strip() or "Queue"
+
+
 def capture(ip: str, name_hint: str) -> dict:
     """Snapshot the group's playback.
 
-    Queue based (playlist/album): save the queue as a Sonos playlist "SS: <name>"
-    (replacing our previous snapshot of that name) so it can be replayed with one call.
+    Queue based (playlist/album): save the queue as a new Sonos playlist "HA: <name>",
+    numbered if that name is taken, so it can be replayed with one call. Nothing is
+    overwritten; the card calls remove() for the old one once the new preset is stored.
     Anything else (radio, line-in): report queue=False; the card stores the stream itself.
     """
-    import soco
-
-    c = soco.SoCo(ip).group.coordinator
-    uri = c.avTransport.GetMediaInfo([("InstanceID", 0)])["CurrentURI"]
-    track = c.get_current_track_info()
+    c = _coordinator(ip)
+    uri = c.avTransport.GetMediaInfo([("InstanceID", 0)])["CurrentURI"] or ""
     if not uri.startswith("x-rincon-queue:"):
+        track = c.get_current_track_info()
         return {"queue": False, "image": build_image(c.ip_address, [track.get("album_art")])}
 
-    title = re.sub(r"\s+", " ", name_hint or "").strip() or "Queue"
+    title = _clean_title(name_hint)
+    taken = {p.title for p in c.get_sonos_playlists(complete_result=True)}
     full = PLAYLIST_PREFIX + title
-    for p in c.get_sonos_playlists():
-        if p.title == full:
-            c.remove_sonos_playlist(p)
+    n = 2
+    while full in taken:
+        full = f"{PLAYLIST_PREFIX}{title} ({n})"
+        n += 1
     c.create_sonos_playlist_from_queue(full)
-    arts = [t.album_art_uri for t in c.get_queue(max_items=4)]
-    return {
-        "queue": True,
-        "id": full,
-        "type": "playlist",
-        "title": title,
-        "image": build_image(c.ip_address, arts),
-    }
+    try:
+        arts = [getattr(t, "album_art_uri", None) for t in c.get_queue(max_items=4)]
+        image = build_image(c.ip_address, arts)
+    except Exception:  # noqa: BLE001 - artwork is best effort, the playlist is saved
+        image = None
+    return {"queue": True, "id": full, "type": "playlist", "title": title, "image": image}
+
+
+def remove(ip: str, playlist: str) -> bool:
+    """Delete one of our own playlists. Returns False if it no longer exists."""
+    if not playlist.startswith(PLAYLIST_PREFIX):
+        raise ValueError(f"{playlist} was not created by Sonos Selector")
+    c = _coordinator(ip)
+    for p in c.get_sonos_playlists(complete_result=True):
+        if p.title == playlist:
+            c.remove_sonos_playlist(p)
+            return True
+    return False

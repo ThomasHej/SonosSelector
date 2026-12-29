@@ -33,6 +33,8 @@ class SonosSelectorCard extends HTMLElement {
     this._loaded = false;
     this._dialog = null; // {slot, stack:[{id,type,title}], items, loading, error}
     this._drag = false;
+    this._storeN = 0;
+    this._saving = Promise.resolve();
   }
 
   static getConfigElement() { return document.createElement("sonos-selector-card-editor"); }
@@ -42,32 +44,77 @@ class SonosSelectorCard extends HTMLElement {
   }
   setConfig(config) {
     if (!config.entity) throw new Error("Set 'entity' to a media_player");
+    if (this._config && this._config.entity !== config.entity) {
+      this._presets = Array(SLOTS).fill(null); // never show or save another speaker's presets
+      this._dialog = null;
+      this._err = null;
+    }
     this._config = config;
     this._loaded = false;
+    this._shown = undefined;
   }
+  connectedCallback() { this._loaded = false; } // pick up changes made on other devices
+  disconnectedCallback() { this._drag = this._pressing = false; }
   getCardSize() { return 5; }
 
   set hass(hass) {
     this._hass = hass;
     if (!this._loaded) { this._loaded = true; this._loadPresets(); }
-    if (!this._drag && !this._pressing && !this._dialog) this._render();
+    // hass changes on every state update in the house; only redraw when our speaker changed.
+    if (!this._drag && !this._pressing && !this._dialog && (!this._shown || this._shown !== this._state)) this._render();
   }
 
   get _key() { return "sonos_selector_" + this._config.entity.replace(/\W/g, "_"); }
   get _state() { return this._hass.states[this._config.entity]; }
 
-  async _loadPresets() {
-    try {
-      const r = await this._hass.callWS({ type: "frontend/get_user_data", key: this._key });
-      if (r?.value) this._presets = r.value;
-    } catch (e) {
-      try { this._presets = JSON.parse(localStorage.getItem(this._key)) || this._presets; } catch (_) {}
-    }
-    this._render();
+  async _fetchPresets(key) {
+    const r = await this._hass.callWS({ type: "frontend/get_user_data", key });
+    return Array.isArray(r?.value) ? Array.from({ length: SLOTS }, (_, i) => r.value[i] || null) : null;
   }
-  async _savePresets() {
-    localStorage.setItem(this._key, JSON.stringify(this._presets));
-    try { await this._hass.callWS({ type: "frontend/set_user_data", key: this._key, value: this._presets }); } catch (_) {}
+  async _loadPresets() {
+    const key = this._key, n = this._storeN;
+    let presets = null;
+    try { presets = await this._fetchPresets(key); } catch (e) {
+      try { presets = JSON.parse(localStorage.getItem(key)); } catch (_) {}
+    }
+    if (key !== this._key || n !== this._storeN) return; // entity changed or a preset was saved meanwhile
+    if (presets) this._presets = presets;
+    if (!this._drag && !this._pressing && !this._dialog) this._render();
+  }
+  // Saves are queued so two quick changes can't overwrite each other.
+  _store(slot, p) {
+    const key = this._key, entity = this._config.entity, n = ++this._storeN;
+    this._presets = this._presets.map((x, i) => (i === slot ? p : x));
+    this._err = null;
+    this._render();
+    const local = this._presets;
+    return (this._saving = this._saving.then(() => this._save(key, entity, slot, p, local, n)));
+  }
+  async _save(key, entity, slot, p, local, n) {
+    let all = local, old;
+    try {
+      // Start from what HA has now: another device may have changed the other slots.
+      const latest = await this._fetchPresets(key);
+      if (latest) { old = latest[slot]; all = latest.map((x, i) => (i === slot ? p : x)); }
+      await this._hass.callWS({ type: "frontend/set_user_data", key, value: all });
+    } catch (e) {
+      if (key === this._key) {
+        this._err = "Couldn't save the button to Home Assistant: " + (e.message || e);
+        if (!this._dialog) this._render();
+      }
+      return;
+    }
+    try { localStorage.setItem(key, JSON.stringify(all)); } catch (_) {}
+    if (key === this._key && n === this._storeN) {
+      this._presets = all;
+      if (!this._dialog && !this._drag && !this._pressing) this._render();
+    }
+    // The new preset is safely stored, so the playlist captured for the old one can go.
+    if (old?.own && !all.some((x) => x?.id === old.id)) this._removePlaylist(entity, old.id);
+  }
+  async _removePlaylist(entity, id) {
+    try { await this._hass.callWS({ type: "sonos_selector/remove", entity_id: entity, playlist: id }); }
+    catch (e) { console.warn("Sonos Selector: couldn't delete playlist", id, e); }
   }
 
   _play(p) {
@@ -75,11 +122,13 @@ class SonosSelectorCard extends HTMLElement {
       entity_id: this._config.entity,
       media_content_id: p.id,
       media_content_type: p.type,
-    });
+    })?.catch(() => this._loadPresets()); // HA shows the error; the preset may have changed on another device
   }
   _isActive(p) {
     const a = this._state?.attributes;
-    return !!p && !!a && this._state.state === "playing" && a.media_content_id === p.id;
+    if (!p || !a || this._state.state !== "playing") return false;
+    // media_content_id is only the track; playlists are recognised by name.
+    return a.media_content_id === p.id || (!!a.media_playlist && (a.media_playlist === p.id || (!p.own && a.media_playlist === p.name)));
   }
 
   // ---- dialog / browsing ----
@@ -91,76 +140,85 @@ class SonosSelectorCard extends HTMLElement {
   async _browse() {
     const d = this._dialog;
     const top = d.stack[d.stack.length - 1];
+    const seq = (d.seq = (d.seq || 0) + 1);
     d.loading = true; d.error = null;
     this._render();
+    let items = [], error = null;
     try {
       const msg = { type: "media_player/browse_media", entity_id: this._config.entity };
       if (top) { msg.media_content_id = top.id; msg.media_content_type = top.type; }
-      const r = await this._hass.callWS(msg);
-      d.items = r.children || [];
-      d.title = r.title;
-      for (const it of d.items) this._thumb(it);
-    } catch (e) { d.error = e.message || String(e); d.items = []; }
-    d.loading = false;
+      items = (await this._hass.callWS(msg)).children || [];
+    } catch (e) { error = e.message || String(e); }
+    if (this._dialog !== d || d.seq !== seq) return; // closed, or another folder was opened
+    d.items = items; d.error = error; d.loading = false;
     this._render();
+    items.forEach((it, i) => this._thumb(it, i));
   }
-  async _thumb(it) {
-    let t = it.thumbnail;
-    if (!t) return;
-    try {
-      if (t.startsWith("/")) t = (await this._hass.callWS({ type: "auth/sign_path", path: t })).path;
-      it._img = t.startsWith("/") ? this._hass.hassUrl(t) : t;
-      if (this._dialog) this._render();
-    } catch (_) {}
+  async _thumb(it, i) {
+    if (!it.thumbnail) return;
+    it._img = await this._signed(it.thumbnail);
+    if (!it._img || this._dialog?.items[i] !== it) return;
+    // Swap just this picture; a full render per thumbnail is slow.
+    const th = this.shadowRoot.querySelector(`.row[data-k="${i}"] .th`);
+    if (!th) return;
+    const img = document.createElement("img");
+    img.className = "th"; img.alt = ""; img.src = it._img;
+    th.replaceWith(img);
   }
-  async _toData(url, size = 300) {
+  async _toData(url, { size = 300, force = false } = {}) {
     if (!url) return null;
-    if (url.startsWith("data:")) return url;
+    if (url.startsWith("data:") && !force) return url; // already one of our small copies
     try {
       const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
       const k = Math.min(1, size / Math.max(img.width, img.height));
       const c = document.createElement("canvas");
       c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
-      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      const g = c.getContext("2d");
+      g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); // JPEG has no transparency
+      g.drawImage(img, 0, 0, c.width, c.height);
       return c.toDataURL("image/jpeg", 0.8);
     } catch (_) { return null; }
   }
-  async _choose(p) {
-    if (p && p.img) p = { ...p, img: await this._toData(p.img) };
-    this._presets[this._dialog.slot] = p;
+  async _choose(d, p) {
+    if (p?.img) p = { ...p, img: await this._toData(p.img) };
+    if (this._dialog !== d) return; // closed meanwhile
     this._dialog = null;
-    this._savePresets();
-    this._render();
+    await this._store(d.slot, p);
   }
   // The player's media_content_id is only the current *track*. To save the whole
   // playlist / radio station, find the matching Sonos favorite or playlist by name.
   async _useCurrent() {
-    const d = this._dialog, a = this._state.attributes;
-    d.loading = true; d.note = null; d.capErr = null; this._render();
-    let cap = null;
+    const d = this._dialog, a = this._state.attributes, entity = this._config.entity;
+    d.busy = true; d.note = null; d.capImg = null; d.suggest = null; this._render();
+    let cap = null, capErr = null;
     try {
-      cap = await this._hass.callWS({ type: "sonos_selector/capture", entity_id: this._config.entity, name: a.media_playlist || a.source || "" });
-    } catch (e) { d.capErr = e.message || String(e); }
+      cap = await this._hass.callWS({ type: "sonos_selector/capture", entity_id: entity, name: a.media_playlist || a.source || "" });
+    } catch (e) { capErr = e.message || String(e); }
+    if (this._dialog !== d) { // closed while capturing: don't leave an unused playlist behind
+      if (cap?.queue) this._removePlaylist(entity, cap.id);
+      return;
+    }
     if (cap?.queue) {
-      this._choose({ id: cap.id, type: cap.type, title: cap.title, cls: "playlist", sub: "", img: cap.image });
+      await this._choose(d, { id: cap.id, type: cap.type, title: cap.title, cls: "playlist", sub: "", img: cap.image, own: true });
       return;
     }
     // Radio / line-in / no backend: match a favorite, else offer the stream/track itself.
     d.capImg = cap?.image || null;
     const names = [a.source, a.media_playlist, a.media_channel, a.media_album_name]
       .filter((x) => x && typeof x === "string").map((x) => x.trim().toLowerCase());
-    let hit = null;
-    try { hit = await this._findContainer(names); } catch (_) {}
-    if (hit) {
-      this._choose({ id: hit.media_content_id, type: hit.media_content_type, title: hit.title, cls: hit.media_class, sub: "",
-        img: hit.thumbnail ? await this._signed(hit.thumbnail) : d.capImg });
-      return;
-    }
-    d.loading = false;
-    d.note = (d.capErr ? "Capture unavailable (" + d.capErr + "). " : "") +
-      "Couldn't save it as a whole. You can save just what is playing right now:";
-    d.canTrack = true;
+    let found = null;
+    try { found = await this._findContainer(names); } catch (_) {}
+    if (this._dialog !== d) return;
+    if (found?.exact) { await this._chooseItem(d, found.item); return; }
+    d.busy = false;
+    d.suggest = found?.item || null;
+    d.note = (capErr ? "Capture unavailable (" + capErr + "). " : "") +
+      "Couldn't save it as a whole. You can save " + (d.suggest ? "a similar favorite, or " : "") + "just what is playing right now:";
     this._render();
+  }
+  async _chooseItem(d, it) {
+    const img = it._img || (it.thumbnail ? await this._signed(it.thumbnail) : null) || d.capImg || null;
+    await this._choose(d, { id: it.media_content_id, type: it.media_content_type, title: it.title, name: it.title, cls: it.media_class, sub: "", img });
   }
   async _signed(t) {
     try {
@@ -186,17 +244,17 @@ class SonosSelectorCard extends HTMLElement {
         let r; try { r = await browse(n.media_content_id, n.media_content_type); } catch (_) { continue; }
         for (const c of r.children || []) {
           const t = norm(c.title);
-          if (c.can_play && names.includes(t)) return c;
+          if (c.can_play && names.includes(t)) return { item: c, exact: true };
           if (c.can_play && !best && matches(t)) best = c;
           if (c.can_expand && (!/librar/i.test(n.title + n.media_content_id) || /playlist/i.test(c.title + c.media_content_id))) queue.push(c);
         }
       }
     }
-    return best;
+    return best && { item: best, exact: false };
   }
   _useTrack() {
     const a = this._state.attributes;
-    this._choose({
+    this._choose(this._dialog, {
       id: a.media_content_id,
       type: a.media_content_type || "music",
       cls: "track",
@@ -214,12 +272,19 @@ class SonosSelectorCard extends HTMLElement {
     const playing = s.state === "playing";
     const vol = Math.round((s.attributes.volume_level || 0) * 100);
     const btns = this._presets.map((p, i) => `
-      <div class="slot ${p ? "" : "empty"} ${p && p.gfx === false ? "txt" : ""} ${this._isActive(p) ? "active" : ""}" data-i="${i}">
+      <div class="slot ${p ? "" : "empty"} ${p && p.gfx === false ? "txt" : ""} ${this._isActive(p) ? "active" : ""}" data-i="${i}"
+        role="button" tabindex="0" aria-label="${esc(p ? p.title : `Empty button ${i + 1}`)}" title="${p ? "" : "Hold to set"}">
         ${p && p.gfx !== false ? (p.img ? `<img src="${esc(p.img)}" alt="">` : `<div class="bigic">${icon(kindIcon(p.cls, p.type, p.title), 64)}</div>`) : ""}
         <div class="lbl">${p ? `<b>${esc(p.title)}</b><span>${esc(p.sub)}</span>` : icon(ICONS.plus, 32) + "<span>Hold to set</span>"}</div>
       </div>`).join("");
 
-    this.shadowRoot.innerHTML = `
+    // Rebuilding the DOM loses focus and scroll position; put them back afterwards.
+    const root = this.shadowRoot, act = root.activeElement;
+    const focus = act && (act.id ? "#" + act.id : act.dataset.i ? `.slot[data-i="${act.dataset.i}"]` : null);
+    const sel = act?.id === "lbl" ? [act.selectionStart, act.selectionEnd] : null;
+    const scroll = root.querySelector(".dl")?.scrollTop;
+    this._shown = s;
+    root.innerHTML = `
       <style>
         ha-card { padding: 12px; }
         .title { font-size: 1.1em; font-weight: 500; margin: 0 4px 10px; }
@@ -227,6 +292,7 @@ class SonosSelectorCard extends HTMLElement {
         .slot { position: relative; aspect-ratio: 1; border-radius: 16px; overflow: hidden; cursor: pointer; user-select: none;
           -webkit-user-select: none; touch-action: manipulation; display: flex; align-items: flex-end;
           background: var(--secondary-background-color); border: 2px solid transparent; box-sizing: border-box; }
+        .slot:focus-visible { outline: 3px solid var(--primary-color); outline-offset: 2px; }
         .slot.active { border-color: var(--primary-color); }
         .bigic { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding-bottom: 28px; color: var(--secondary-text-color); }
         .slot.txt { align-items: center; justify-content: center; text-align: center; background: var(--primary-color); color: var(--text-primary-color, #fff); }
@@ -274,9 +340,16 @@ class SonosSelectorCard extends HTMLElement {
           <button class="pp" id="pp" title="Play/Pause">${icon(playing ? ICONS.pause : ICONS.play, 28)}</button>
           <div class="vol">${icon(ICONS.vol, 20)}<input id="vol" type="range" min="0" max="100" value="${vol}"></div>
         </div>
+        ${this._err ? `<div class="msg err">${esc(this._err)}</div>` : ""}
       </ha-card>
       ${this._dialog ? this._dialogHtml() : ""}`;
     this._bind();
+    if (scroll) { const dl = root.querySelector(".dl"); if (dl) dl.scrollTop = scroll; }
+    if (focus) {
+      const el = root.querySelector(focus);
+      el?.focus({ preventScroll: true });
+      if (el && sel) el.setSelectionRange(...sel);
+    }
   }
 
   _editHtml() {
@@ -288,7 +361,7 @@ class SonosSelectorCard extends HTMLElement {
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <label class="b" style="cursor:pointer">Own picture…<input type="file" id="pic" accept="image/*" hidden></label>
         <button class="b" id="nopic">Remove picture</button>
-        <span style="font-size:.8em;color:var(--secondary-text-color)">${d.img === undefined ? "" : d.img ? "new picture chosen" : "picture removed"}</span>
+        <span style="font-size:.8em;color:var(--secondary-text-color)">${d.img === undefined ? "" : d.img ? "new picture chosen" : "picture removed"}${d.picErr ? " Couldn't read that picture." : ""}</span>
       </div>
       <button class="b pri" id="saveapp">Save text &amp; style</button></div>`;
   }
@@ -307,18 +380,19 @@ class SonosSelectorCard extends HTMLElement {
       </div>`).join("") || `<div class="msg">Nothing here.</div>`;
     return `<div class="ov" id="ov"><div class="dlg">
       <div class="dh">
-        ${d.stack.length ? `<button class="b" id="back">${icon(ICONS.back, 18)}</button>` : ""}
+        ${d.stack.length ? `<button class="b" id="back" ${d.busy ? "disabled" : ""}>${icon(ICONS.back, 18)}</button>` : ""}
         <div class="t">Slot ${d.slot + 1}${d.stack.length ? " · " + esc(d.stack[d.stack.length - 1].title) : ""}</div>
         <button class="b" id="close">✕</button>
       </div>
       <div class="dl">
+        ${d.busy ? `<div class="msg">Saving what's playing…</div>` : `
         ${!d.stack.length && this._presets[d.slot] ? this._editHtml() : ""}
         ${!d.stack.length && canCur ? `<div class="row" id="cur"><div class="th">${icon(ICONS.play, 22)}</div>
           <div class="n"><b>Use what's playing now</b><br><small>${esc(s.attributes.media_title || "")}</small></div></div>` : ""}
-        ${d.note && !d.stack.length ? `<div class="msg">${esc(d.note)}</div>` + (d.canTrack ? `<div class="row" id="track"><div class="th">${icon(ICONS.music, 22)}</div><div class="n">Save current track only</div></div>` : "") : ""}
-        ${list}
+        ${d.note && !d.stack.length ? `<div class="msg">${esc(d.note)}</div>` + (d.suggest ? `<div class="row" id="suggest"><div class="th">${icon(ICONS.radio, 22)}</div><div class="n">Save "${esc(d.suggest.title)}"</div></div>` : "") + (canCur ? `<div class="row" id="track"><div class="th">${icon(ICONS.music, 22)}</div><div class="n">Save current track only</div></div>` : "") : ""}
+        ${list}`}
       </div>
-      <div class="df">${this._presets[d.slot] ? `<button class="b" id="clear">Clear slot</button>` : ""}</div>
+      <div class="df">${this._presets[d.slot] && !d.busy ? `<button class="b" id="clear">Clear slot</button>` : ""}</div>
     </div></div>`;
   }
 
@@ -326,15 +400,21 @@ class SonosSelectorCard extends HTMLElement {
     const r = this.shadowRoot;
     r.querySelectorAll(".slot").forEach((el) => {
       const i = +el.dataset.i;
-      let timer = null, long = false;
+      let timer = null, down = false;
       const start = (e) => {
         if (e.button) return;
-        long = false; this._pressing = true;
-        timer = setTimeout(() => { long = true; this._pressing = false; this._openDialog(i); }, LONG_MS);
+        down = true; this._pressing = true;
+        timer = setTimeout(() => { down = false; this._pressing = false; this._openDialog(i); }, LONG_MS);
       };
-      const end = () => { clearTimeout(timer); this._pressing = false; };
+      const end = () => { clearTimeout(timer); down = this._pressing = false; };
+      const tap = () => { const p = this._presets[i]; p ? this._play(p) : this._openDialog(i); };
       el.addEventListener("pointerdown", start);
-      el.addEventListener("pointerup", () => { end(); if (!long) { const p = this._presets[i]; p ? this._play(p) : this._openDialog(i); } });
+      el.addEventListener("pointerup", () => { const tapped = down; end(); if (tapped) tap(); });
+      el.addEventListener("keydown", (e) => { // Enter/Space plays, Shift+Enter or the menu key configures
+        if (e.repeat) return;
+        if (e.key === "ContextMenu" || (e.key === "Enter" && e.shiftKey)) { e.preventDefault(); this._openDialog(i); }
+        else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); tap(); }
+      });
       ["pointerleave", "pointercancel"].forEach((ev) => el.addEventListener(ev, end));
       el.addEventListener("contextmenu", (e) => e.preventDefault());
     });
@@ -342,6 +422,8 @@ class SonosSelectorCard extends HTMLElement {
       this._hass.callService("media_player", "media_play_pause", { entity_id: this._config.entity }));
     const v = r.getElementById("vol");
     v.addEventListener("pointerdown", () => (this._drag = true));
+    // "change" doesn't fire when the value ends up unchanged, so release on pointer end too.
+    ["pointerup", "pointercancel"].forEach((ev) => v.addEventListener(ev, () => setTimeout(() => (this._drag = false))));
     v.addEventListener("input", () => {
       v.style.background = `linear-gradient(to right, var(--primary-color) ${v.value}%, var(--disabled-color, #bbb) ${v.value}%)`;
     });
@@ -363,27 +445,34 @@ class SonosSelectorCard extends HTMLElement {
       r.getElementById("pic").onchange = (e) => {
         const f = e.target.files[0]; if (!f) return;
         const fr = new FileReader();
-        fr.onload = async () => { d.img = await this._toData(fr.result); this._render(); };
+        fr.onload = async () => { 
+          const img = await this._toData(fr.result, { force: true }); // shrink: phone photos are far too big to store
+          if (img) d.img = img;
+          d.picErr = !img;
+          if (this._dialog === d) this._render();
+         };
         fr.readAsDataURL(f);
       };
-      r.getElementById("nopic").onclick = () => { d.img = null; this._render(); };
+      r.getElementById("nopic").onclick = () => { d.img = null; d.picErr = false; this._render(); };
       r.getElementById("saveapp").onclick = () => {
         const p = this._presets[d.slot];
-        this._choose({ ...p, img: d.img === undefined ? p.img : d.img, title: (d.label ?? p.title).trim() || p.title, gfx: d.gfx ?? p.gfx !== false });
+        this._choose(d, { ...p, img: d.img === undefined ? p.img : d.img, title: (d.label ?? p.title).trim() || p.title, gfx: d.gfx ?? p.gfx !== false });
       };
     }
     const trk = r.getElementById("track");
     if (trk) trk.onclick = () => this._useTrack();
+    const sug = r.getElementById("suggest");
+    if (sug) sug.onclick = () => this._chooseItem(d, d.suggest);
     const cur = r.getElementById("cur");
     if (cur) cur.onclick = () => this._useCurrent();
     const clr = r.getElementById("clear");
-    if (clr) clr.onclick = () => this._choose(null);
+    if (clr) clr.onclick = () => this._choose(d, null);
     r.querySelectorAll(".row[data-k]").forEach((row) => {
       row.onclick = (e) => {
         const it = d.items[+row.dataset.k];
         const pick = e.target.closest("[data-pick]");
         if (pick || (it.can_play && !it.can_expand)) {
-          this._choose({ id: it.media_content_id, type: it.media_content_type, title: it.title, cls: it.media_class, sub: "", img: it._img || null });
+          this._chooseItem(d, it);
         } else if (it.can_expand) {
           d.stack.push({ id: it.media_content_id, type: it.media_content_type, title: it.title });
           this._browse();
