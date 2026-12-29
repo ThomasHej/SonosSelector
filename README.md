@@ -29,7 +29,8 @@ title: Living room   # optional
     to the picture the button had first.
 - **Move and resize buttons** (in the long-press menu, or in the card editor when you edit the dashboard): drag a button to
   move it, drag its corner to change its size. The buttons share a 4x4 grid: 4 large ones, 16 small ones, or any mix.
-  The others make room, and what is saved on a button follows it. Changes are saved right away, also in the card editor.
+  The others make room, and shrink if they have to when a button grows. What is saved on a button follows it. **✕** deletes
+  what is on a button, to make room for others. Nothing changes until you press **Save**; **Cancel** forgets it all.
 - Above the buttons: cover, title and artist of what is playing, the position in the queue (`3/10`), play/pause, next track
   and volume. Radio shows the current song when the station sends it, otherwise the program.
 

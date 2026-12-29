@@ -68,7 +68,8 @@ const fill = (list) => {
   return out.sort((a, b) => a.y - b.y || a.x - b.x);
 };
 // Put button id at rect; the others make room. Buttons with something on them are never dropped
-// or resized: null means there is no room. Empty ones count as free space.
+// here. When a button grows and there is no room, others shrink, as little as possible. Null means
+// it can't be done. Empty buttons count as free space.
 const arrange = (all, id, rect) => {
   const me = { ...all.find((b) => b.id === id), ...rect };
   const others = all.filter((b) => b.id !== id), full = others.filter((b) => b.p);
@@ -84,9 +85,21 @@ const arrange = (all, id, rect) => {
     return null;
   };
   // First move only what is in the way, then try rearranging everything.
-  let out = pack(full.filter((b) => hits(b, me)).sort(bySize), [me, ...full.filter((b) => !hits(b, me))]);
-  steps = 3000;
-  out = out || pack([...full].sort(bySize), [me]);
+  const fit = (list) => {
+    steps = 3000;
+    const near = pack(list.filter((b) => hits(b, me)).sort(bySize), [me, ...list.filter((b) => !hits(b, me))]);
+    steps = 3000;
+    return near || pack([...list].sort(bySize), [me]);
+  };
+  let out = fit(full), list = full;
+  const grows = area(me) > area(all.find((b) => b.id === id));
+  while (!out && grows) {
+    // Shrink the largest one, preferably one that is in the way.
+    const big = list.filter((b) => area(b) > 1).sort((a, b) => hits(b, me) - hits(a, me) || bySize(a, b))[0];
+    if (!big) break;
+    list = list.map((b) => (b !== big ? b : b.w >= b.h ? { ...b, w: b.w - 1 } : { ...b, h: b.h - 1 }));
+    out = fit(list);
+  }
   if (!out) return null;
   const empty = others.filter((b) => !b.p), stay = empty.filter((b) => !out.some((t) => hits(t, b)));
   out = [...out, ...stay];
@@ -102,6 +115,25 @@ const readButtons = (v) => {
   v.buttons.forEach((b) => { if (b?.id && inGrid(b) && !ok.some((o) => o.id === b.id || hits(o, b))) ok.push(b); });
   return fill(ok);
 };
+// What is stored: {rev, buttons}. Up to v0.11 there was no rev.
+const readData = (v) => { const buttons = readButtons(v); return buttons && { rev: v.rev || 0, buttons }; };
+const oldData = (v) => { const buttons = fromOld(v); return buttons && { rev: 0, buttons }; };
+// Recognizes what is on a button, so deleting it never deletes something else saved there since, or another user's.
+const mark = (p) => { let h = 0; for (const c of `${p.id}|${p.title}`) h = (h * 31 + c.charCodeAt(0)) | 0; return h; };
+const sameLayout = (a, b) => a.length === b.length && a.every((x) => b.some((y) => ["id", "x", "y", "w", "h"].every((k) => x[k] === y[k]) && !x.p === !y.p));
+// Apply a layout {rev, buttons: [{id, x, y, w, h}], removed: {id: mark}}; what is on the buttons follows their id.
+// Null if a button would be lost.
+const applyLayout = (data, layout) => {
+  const all = data.buttons.map((b) => (b.p && layout.removed?.[b.id] === mark(b.p) ? { ...b, p: null } : b));
+  const out = (readButtons(layout) || []).map((b) => ({ ...b, p: all.find((x) => x.id === b.id)?.p || null }));
+  for (const b of all) {
+    if (!b.p || out.some((x) => x.id === b.id)) continue;
+    const free = out.findIndex((x) => !x.p); // unknown to the layout: give it an empty place
+    if (free < 0) return null;
+    out[free] = { ...out[free], id: b.id, p: b.p };
+  }
+  return { rev: layout.rev, buttons: out };
+};
 const pos = (b) => { // the grid is square, so percentages work both ways
   const at = (n) => `calc((100% + ${GAP}px) * ${n / N})`, len = (n) => `calc((100% + ${GAP}px) * ${n / N} - ${GAP}px)`;
   return { left: at(b.x), top: at(b.y), width: len(b.w), height: len(b.h) };
@@ -111,7 +143,9 @@ class SonosSelectorCard extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this._buttons = fromOld([]);
+    this._data = oldData([]); // as stored
+    this._buttons = this._data.buttons; // as shown: with the card's layout, or the one being edited
+    this._removed = {}; // deleted while arranging, not saved yet
     this._loaded = false;
     this._dialog = null; // {slot: button id, view: menu|form|browse, now, form, stack, items, loading, error}
     this._drag = false;
@@ -129,7 +163,7 @@ class SonosSelectorCard extends HTMLElement {
   setConfig(config) {
     if (!config.entity) throw new Error("Set 'entity' to a media_player");
     if (this._config && this._config.entity !== config.entity) {
-      this._buttons = fromOld([]); // never show or save another speaker's presets
+      this._data = oldData([]); // never show or save another speaker's presets
       this._dialog = null;
       this._err = null;
     }
@@ -137,7 +171,15 @@ class SonosSelectorCard extends HTMLElement {
     this._loaded = false;
     this._shown = this._playingKey = undefined;
     this._activeId = null;
+    if (!this._arranging || this.embedded) this._reset();
+    if (this._hass) { this._loaded = true; this._loadPresets(); }
   }
+  // The layout saved with the card (dashboard editor) and the one saved from the menu: the latest counts.
+  _resolve(data) {
+    const l = this._config.layout;
+    return (l?.rev > data.rev && applyLayout(data, l)) || data;
+  }
+  _reset() { this._buttons = this._resolve(this._data).buttons; this._removed = {}; this._dirty = false; }
   connectedCallback() { this._loaded = false; window.addEventListener("sonos-selector-saved", this._onSaved); } // pick up changes made on other devices
   disconnectedCallback() { this._drag = this._pressing = false; window.removeEventListener("sonos-selector-saved", this._onSaved); }
   getCardSize() { return 5; }
@@ -159,43 +201,72 @@ class SonosSelectorCard extends HTMLElement {
 
   async _fetchPresets(key) {
     const get = async (k) => (await this._hass.callWS({ type: "frontend/get_user_data", key: k }))?.value;
-    return readButtons(await get(key)) || fromOld(await get(this._oldKey(key)));
+    return readData(await get(key)) || oldData(await get(this._oldKey(key)));
   }
   _oldKey(key) { return key.replace("sonos_selector2_", "sonos_selector_"); }
   async _loadPresets() {
     const key = this._key, n = this._storeN;
-    let buttons = null;
-    try { buttons = await this._fetchPresets(key); } catch (e) {
+    let data = null;
+    try { data = await this._fetchPresets(key); } catch (e) {
       const get = (k) => JSON.parse(localStorage.getItem(k));
-      try { buttons = readButtons(get(key)) || fromOld(get(this._oldKey(key))); } catch (_) {}
+      try { data = readData(get(key)) || oldData(get(this._oldKey(key))); } catch (_) {}
     }
     if (key !== this._key || n !== this._storeN) return; // entity changed or a preset was saved meanwhile
-    if (buttons && !this._drag) this._buttons = buttons;
+    if (data) this._data = data;
+    if (!this._dirty && !this._drag) this._reset();
     if (!this._drag && !this._pressing && !this._dialog) this._render();
   }
   _store(id, p) {
-    return this._change((all) => {
+    return this._change((data) => {
       // Another device may have rearranged the empty buttons away; any other empty one will do.
-      const b = all.find((x) => x.id === id) || (p && all.find((x) => !x.p));
+      const all = data.buttons, b = all.find((x) => x.id === id) || (p && all.find((x) => !x.p));
       if (!b && p) throw new Error("the buttons were changed on another device. Please try again.");
-      return all.map((x) => (x === b ? { ...x, p } : x));
+      return { ...data, buttons: all.map((x) => (x === b ? { ...x, p } : x)) };
     });
   }
-  // Only positions and sizes come from the new layout; what is on the buttons follows their id.
-  _storeLayout(layout) {
-    return this._change((all) => {
-      if (all.some((b) => b.p && !layout.some((x) => x.id === b.id))) throw new Error("the buttons were changed on another device. Please try again.");
-      return layout.map((x) => ({ ...x, p: all.find((b) => b.id === x.id)?.p || null }));
+  // The layout being edited, without what is on the buttons.
+  _draft() {
+    const rev = Math.max(Date.now(), this._data.rev + 1, (this._config.layout?.rev || 0) + 1);
+    return { rev, buttons: this._buttons.map(({ id, x, y, w, h }) => ({ id, x, y, w, h })), removed: { ...this._removed } };
+  }
+  _edited(buttons) {
+    this._buttons = buttons;
+    this._dirty = !sameLayout(buttons, this._resolve(this._data).buttons);
+    this._render();
+    this.onLayout?.(); // the dashboard editor saves it with the card
+  }
+  _delete(id) {
+    const p = this._p(id);
+    if (!p) return;
+    this._removed = { ...this._removed, [id]: mark(p) };
+    this._edited(this._buttons.map((b) => (b.id === id ? { ...b, p: null } : b)));
+  }
+  _endArrange(save) {
+    const layout = save && this._dirty && this._draft();
+    this._arranging = false;
+    this._reset();
+    if (!layout) { this._render(); return; }
+    return this._change((data) => {
+      const next = applyLayout(data, layout);
+      if (!next) throw new Error("the buttons were changed on another device. Please try again.");
+      return next;
     });
   }
   // Saves are queued so two quick changes can't overwrite each other.
   _change(fn) {
-    const key = this._key, entity = this._config.entity, n = ++this._storeN;
-    this._buttons = fn(this._buttons);
+    if (this.preview && this._config.layout?.rev > this._data.rev) { // don't store a layout that may still be cancelled
+      this._err = "Save the card and leave edit mode first.";
+      this._render();
+      return Promise.resolve();
+    }
+    const key = this._key, entity = this._config.entity, n = ++this._storeN, change = (data) => fn(this._resolve(data));
+    let local;
+    try { local = change(this._data); } catch (e) { this._err = "Couldn't save: " + e.message; this._render(); return Promise.resolve(); }
+    this._data = local;
+    this._reset();
     this._err = null;
     this._render();
-    const local = this._buttons;
-    return (this._saving = this._saving.then(() => this._save(key, entity, fn, local, n)));
+    return (this._saving = this._saving.then(() => this._save(key, entity, change, local, n)));
   }
   async _save(key, entity, fn, local, n) {
     let all = local, latest = null;
@@ -203,23 +274,24 @@ class SonosSelectorCard extends HTMLElement {
       // Start from what HA has now: another device may have changed the other buttons.
       latest = await this._fetchPresets(key);
       if (latest) all = fn(latest);
-      await this._hass.callWS({ type: "frontend/set_user_data", key, value: { buttons: all } });
+      await this._hass.callWS({ type: "frontend/set_user_data", key, value: all });
     } catch (e) {
       if (key === this._key) {
-        if (latest && n === this._storeN && !this._drag) this._buttons = latest; // show what is really stored
+        if (latest && n === this._storeN) { this._data = latest; if (!this._dirty && !this._drag) this._reset(); } // show what is really stored
         this._err = "Couldn't save the button to Home Assistant: " + (e.message || e);
         if (this._dialog?.view !== "form" && !this._drag) this._render();
       }
       return;
     }
-    try { localStorage.setItem(key, JSON.stringify({ buttons: all })); } catch (_) {}
-    if (key === this._key && n === this._storeN && !this._drag) {
-      this._buttons = all;
-      if (!this._dialog && !this._pressing) this._render();
+    try { localStorage.setItem(key, JSON.stringify(all)); } catch (_) {}
+    if (key === this._key && n === this._storeN) {
+      this._data = all;
+      if (!this._dirty && !this._drag) this._reset();
+      if (!this._drag && !this._dialog && !this._pressing) this._render();
     }
     window.dispatchEvent(new CustomEvent("sonos-selector-saved", { detail: { key, from: this } }));
     // The new preset is safely stored, so the playlist captured for the old one can go.
-    (latest || []).forEach(({ p }) => { if (p?.own && !all.some((b) => b.p?.id === p.id)) this._removePlaylist(entity, p.id); });
+    (latest?.buttons || []).forEach(({ p }) => { if (p?.own && !all.buttons.some((b) => b.p?.id === p.id)) this._removePlaylist(entity, p.id); });
   }
   async _removePlaylist(entity, id) {
     try { await this._hass.callWS({ type: "sonos_selector/remove", entity_id: entity, playlist: id }); }
@@ -530,7 +602,7 @@ class SonosSelectorCard extends HTMLElement {
       const css = Object.entries(pos(b)).map(([k, v]) => `${k}:${v}`).join(";"), name = p ? p.title : "Empty button";
       return `<div class="slot ${this._look(p, b)} ${this._isActive(p) ? "active" : ""} ${this._starting === b.id ? "wait" : ""}" data-i="${b.id}" style="${css}"
         role="button" tabindex="0" aria-label="${esc(moving ? `${name}, column ${b.x + 1}, row ${b.y + 1}, ${b.w} by ${b.h}` : name)}" title="${p || moving ? "" : "Hold to set"}">
-        ${this._face(p, b)}${moving ? `<div class="rz">${icon(ICONS.resize, 18)}</div>` : ""}
+        ${this._face(p, b)}${moving && p ? `<button class="rm" title="Delete" aria-label="Delete ${esc(name)}">✕</button>` : ""}${moving ? `<div class="rz">${icon(ICONS.resize, 18)}</div>` : ""}
       </div>`;
     }).join("");
     const radio = !!at.media_channel, title = /^ZPSTR_/.test(at.media_title || "") ? "" : at.media_title || station(at.media_channel);
@@ -581,6 +653,8 @@ class SonosSelectorCard extends HTMLElement {
         .moving .lbl span { visibility: hidden; }
         .rz { position: absolute; right: 0; bottom: 0; width: 34px; height: 34px; border-radius: 12px 0 0 0; cursor: nwse-resize; display: flex; align-items: center; justify-content: center;
           background: rgba(0,0,0,.55); color: #fff; }
+        .rm { position: absolute; left: 0; top: 0; width: 34px; height: 34px; border: none; padding: 0; border-radius: 0 0 12px 0; cursor: pointer; display: flex; align-items: center; justify-content: center;
+          background: rgba(0,0,0,.55); color: #fff; font-size: 15px; }
         .arr { display: flex; align-items: center; gap: 10px; margin: 0 4px 12px; }
         .arr .hint { flex: 1; }
         .lbl { position: relative; width: 100%; padding: 8px; box-sizing: border-box; display: flex; flex-direction: column; }
@@ -677,8 +751,8 @@ class SonosSelectorCard extends HTMLElement {
       </style>
       <ha-card>
         ${this._config.title && !this.embedded ? `<div class="title">${esc(this._config.title)}</div>` : ""}
-        ${moving ? `<div class="arr"><div class="hint">Drag a button to move it. Drag its corner to change the size. Changes are saved right away.</div>
-          ${this.embedded ? "" : `<button class="b pri" id="done">Done</button>`}</div>` : `<div class="np">
+        ${moving ? `<div class="arr"><div class="hint">Drag a button to move it. Drag its corner to change the size. ✕ deletes what is on it.</div>
+          ${this.embedded ? "" : `<button class="b" id="undo">Cancel</button><button class="b pri" id="done" ${this._dirty ? "" : "disabled"}>Save</button>`}</div>` : `<div class="np">
           <div class="art">${icon(radio ? ICONS.radio : ICONS.music, 26)}${own ? `<img src="${esc(own)}" alt="">` : ""}${cover ? `<img id="art" src="${esc(cover)}" alt="">` : ""}</div>
           <div class="tt">${live ? `<div class="l1">${esc(title)}</div><div class="l2">${esc(line2)}</div>` : ""}</div>
           ${live && inQueue ? `<div class="cnt" title="Track ${at.queue_position} of ${at.queue_size}">${at.queue_position}/${at.queue_size}</div>` : ""}
@@ -806,8 +880,9 @@ class SonosSelectorCard extends HTMLElement {
 
   _bindArrange() {
     const r = this.shadowRoot, grid = r.querySelector(".grid"), els = [...r.querySelectorAll(".grid .slot")];
-    const done = r.getElementById("done");
-    if (done) done.onclick = () => { this._arranging = false; this._render(); };
+    const done = r.getElementById("done"), undo = r.getElementById("undo");
+    if (done) done.onclick = () => this._endArrange(true);
+    if (undo) undo.onclick = () => this._endArrange(false);
     const moveTo = (id, b, dx, dy, resize) => {
       if (!resize) return { x: clamp(b.x + dx, 0, N - b.w), y: clamp(b.y + dy, 0, N - b.h), w: b.w, h: b.h };
       const w = clamp(b.w + dx, 1, N), h = clamp(b.h + dy, 1, N);
@@ -817,8 +892,10 @@ class SonosSelectorCard extends HTMLElement {
     els.forEach((el) => {
       const id = el.dataset.i;
       el.oncontextmenu = (e) => e.preventDefault();
+      const rm = el.querySelector(".rm");
+      if (rm) rm.onclick = () => this._delete(id);
       el.onpointerdown = (e) => {
-        if (e.button || this._drag) return;
+        if (e.button || this._drag || e.target.closest(".rm")) return;
         e.preventDefault();
         el.focus({ preventScroll: true });
         const base = this._buttons, b = this._b(id), resize = !!e.target.closest(".rz"), step = (grid.getBoundingClientRect().width + GAP) / N;
@@ -849,18 +926,19 @@ class SonosSelectorCard extends HTMLElement {
           if (m.pointerId !== e.pointerId) return;
           el.onpointermove = el.onpointerup = el.onpointercancel = null;
           this._drag = false;
-          if (keep && next && next !== base) this._storeLayout(next); else this._render();
+          if (keep && next && next !== base) this._edited(next); else this._render();
         };
         el.onpointerup = (m) => end(m, true);
         el.onpointercancel = (m) => end(m, false);
       };
-      // Keyboard: arrows move, Shift+arrows resize.
+      // Keyboard: arrows move, Shift+arrows resize, Delete deletes.
       el.onkeydown = (e) => {
+        if (e.key === "Delete") { this._delete(id); return; }
         const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
         if (!d || this._drag) return;
         e.preventDefault();
         const b = this._b(id), to = moveTo(id, b, ...d, e.shiftKey), next = !same(to, b) && arrange(this._buttons, id, to);
-        if (next) this._storeLayout(next);
+        if (next) this._edited(next);
       };
     });
   }
@@ -970,6 +1048,7 @@ class SonosSelectorCard extends HTMLElement {
 class SonosSelectorCardEditor extends HTMLElement {
   setConfig(c) { this._config = c; this._draw(); }
   set hass(h) { this._hass = h; if (this._form) this._form.hass = h; if (this._layout?._config) this._layout.hass = h; }
+  _emit(config) { this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true })); }
   _draw() {
     if (!this._form) {
       this._form = document.createElement("ha-form");
@@ -978,16 +1057,31 @@ class SonosSelectorCardEditor extends HTMLElement {
         { name: "entity", required: true, selector: { entity: { domain: "media_player", integration: "sonos" } } },
         { name: "title", selector: { text: {} } },
       ];
-      this._form.addEventListener("value-changed", (e) =>
-        this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: e.detail.value }, bubbles: true, composed: true })));
+      this._form.addEventListener("value-changed", (e) => {
+        const config = { ...e.detail.value };
+        if (config.entity !== this._config.entity) delete config.layout; // it was made for the other speaker's buttons
+        this._emit(config);
+      });
       this.appendChild(this._form);
       this._layout = document.createElement("sonos-selector-card");
       this._layout.embedded = this._layout._arranging = true;
+      // Moving buttons only changes the card's configuration, so Save and Cancel in the dialog work as usual.
+      this._layout.onLayout = () => {
+        const { layout: _, ...config } = this._config, first = this._first;
+        const layout = this._layout._dirty ? this._layout._draft() : first;
+        this._sent = layout?.rev;
+        this._emit(layout ? { ...config, layout } : config);
+      };
       this._layout.style.cssText = "display:block;max-width:420px;margin:16px auto 0";
       this.appendChild(this._layout);
     }
     this._layout.style.display = this._config.entity ? "block" : "none";
-    if (this._config.entity && this._layout._config?.entity !== this._config.entity) this._layout.setConfig({ entity: this._config.entity });
+    // Our own changes come back here; only pass on others (another speaker, undo, the code editor).
+    const { entity, layout } = this._config;
+    if (entity && (this._layout._config?.entity !== entity || layout?.rev !== this._sent)) {
+      this._first = layout; this._sent = layout?.rev;
+      this._layout.setConfig({ entity, layout });
+    }
     if (this._hass && this._layout._config) this._layout.hass = this._hass;
     this._form.hass = this._hass;
     this._form.data = this._config;

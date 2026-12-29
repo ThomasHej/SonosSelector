@@ -37,9 +37,11 @@ History: the first version was an integration (speaker grouping card), then a pu
 ## Conventions
 
 - After each push, cut a GitHub release and bump the **minor** version (v0.5 -> v0.6). Bump major only when the owner says so. Keep `manifest.json` `version` and `const.py` `VERSION` in sync with the tag.
-- Presets are stored per HA user via `frontend/set_user_data` (key `sonos_selector2_<entity>`) with a localStorage fallback: `{buttons: [{id, x, y, w, h, p}]}`, where `p` is the preset or null.
+- Presets are stored per HA user via `frontend/set_user_data` (key `sonos_selector2_<entity>`) with a localStorage fallback: `{rev, buttons: [{id, x, y, w, h, p}]}`, where `p` is the preset or null.
 - Up to v0.10 it was a plain list of 4 under `sonos_selector_<entity>`. That is read when the new key is empty, and never written, so an old cached card can't destroy the new layout.
-- Layout: the buttons always fill a 4x4 grid; holes become small empty buttons. `arrange()` first moves only what is in the way, then repacks everything, and gives up (null) rather than dropping or resizing a button with something on it. Saving a layout stores positions only and takes the contents by id from what HA has.
+- Layout: the buttons always fill a 4x4 grid; holes become small empty buttons. `arrange()` first moves only what is in the way, then repacks everything, then (only when a button grows) shrinks others, and gives up (null) rather than dropping a button with something on it.
+- Moving buttons edits a draft. The menu saves it with the presets. The dashboard editor puts it in the card configuration as `layout: {rev, buttons, removed}`, so HA's own Save and Cancel work. The newest `rev` of the two counts (`_resolve`). A layout holds positions only; contents are matched by id and deletions by id + `mark`, so a layout never deletes something newer or another user's buttons.
+- A layout from the configuration is only shown, not written, until the next change to a button; a card can't reliably tell whether it is the preview in the editor. So the captured Sonos playlist of a button deleted there is also removed at that next change.
 
 ## Testing without HA
 
