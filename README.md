@@ -40,8 +40,10 @@ title: Living room   # optional
   move it, drag its corner to change its size. The buttons share a 4x4 grid: 4 large ones, 16 small ones, or any mix.
   The others make room, and shrink if they have to when a button grows. What is saved on a button follows it. **✕** deletes
   what is on a button, to make room for others. Nothing changes until you press **Save**; **Cancel** forgets it all.
-- The button whose music is playing has a yellow corner with a play icon. It goes away when the queue or station is changed
-  elsewhere, for example in the Sonos app (checked every 10 seconds).
+- The button whose music is playing has a glowing yellow frame and moving bars in the corner. When paused, the frame stays
+  with a pause icon, because play continues the same music. It goes away when the queue or station is changed
+  elsewhere, for example in the Sonos app (checked every 10 seconds while playing).
+- After a tap, the button shows a spinner and play/pause is gray until the new music plays.
 - Above the buttons: cover, title and artist of what is playing, the position in the queue (`3/10`), play/pause, next track
   and volume. The play/pause icon shows the state: a yellow play icon while playing, a blue pause icon when paused. Radio shows the current song when the station sends it, otherwise the program.
 
