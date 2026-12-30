@@ -199,6 +199,12 @@ class Setups:
     def playing(self, entity_id: str) -> dict | None:
         return self._data["playing"].get(entity_id)
 
+    def all_playing(self, first: str) -> list[dict]:
+        """What buttons started on all speakers, this one first."""
+        everything = self._data["playing"]
+        found = [everything.get(first), *(p for e, p in everything.items() if e != first)]
+        return [p for p in found if p and p["print"]]
+
     @callback
     def set_playing(self, entity_id: str, playing: dict | None) -> None:
         self._data["playing"][entity_id] = playing

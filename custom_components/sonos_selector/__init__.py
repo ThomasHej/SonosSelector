@@ -224,13 +224,13 @@ async def ws_play(hass: HomeAssistant, connection, msg) -> None:
             _LOGGER.warning("Could not shuffle all of %s: %r", msg["preset_id"], err)
 
 
-@websocket_api.websocket_command({vol.Required("type"): "sonos_selector/active", **_ENTITY})
+@websocket_api.websocket_command({vol.Required("type"): "sonos_selector/active", vol.Optional("buttons"): str, **_ENTITY})
 @websocket_api.async_response
 async def ws_active(hass: HomeAssistant, connection, msg) -> None:
     """Which button's music the speaker plays, and the version of the buttons.
 
     Started tells whether a button started something here at all. If it did but the queue is
-    another one now, id is None.
+    another one now, id is None. Buttons is the speaker whose buttons the card shows, if another.
     """
     entity_id = msg["entity_id"]
     if not connection.user.permissions.check_entity(entity_id, POLICY_READ):
@@ -239,13 +239,14 @@ async def ws_active(hass: HomeAssistant, connection, msg) -> None:
     if (setups := hass.data.get(DOMAIN)) is None:
         connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
         return
-    setup = setups.current(entity_id, connection.user.id)
+    setup = setups.current(msg.get("buttons", entity_id), connection.user.id)
     result = {"id": None, "button": None, "started": False, "v": setup["v"] if setup else None}
-    if (playing := setups.playing(entity_id)) and playing["print"]:
+    if started := setups.all_playing(entity_id):
         result["started"] = True
         try:
             now = await hass.async_add_executor_job(capture.fingerprint, _speaker_ip(hass, entity_id))
-            if now == playing["print"]:
+            # In a group, the button may have been tapped while another speaker was chosen.
+            if playing := next((p for p in started if p["print"] == now), None):
                 result |= {"id": playing["id"], "button": playing["button"]}
         except Exception as err:  # noqa: BLE001 - speaker is off or busy
             _LOGGER.debug("Can't tell what %s plays: %r", entity_id, err)
