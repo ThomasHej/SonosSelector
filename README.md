@@ -15,6 +15,15 @@ entity: media_player.living_room
 title: Living room   # optional
 ```
 
+## Who has which buttons
+
+*Settings → Devices & services → Sonos Selector → Configure* (administrators only):
+
+- **Buttons** - *The same for everyone* (default for new installations) or *Each user has their own*.
+  - From shared to own: every user starts with a copy of the shared buttons.
+  - From own to shared: after a warning, the buttons you have become the shared ones, and everyone else's are deleted.
+- **Only administrators can change the buttons** - others can still play them.
+
 ## Use
 
 - **Tap** a button to play it. An empty button opens the picker.
@@ -31,13 +40,15 @@ title: Living room   # optional
   move it, drag its corner to change its size. The buttons share a 4x4 grid: 4 large ones, 16 small ones, or any mix.
   The others make room, and shrink if they have to when a button grows. What is saved on a button follows it. **✕** deletes
   what is on a button, to make room for others. Nothing changes until you press **Save**; **Cancel** forgets it all.
+- The button whose music is playing has a yellow corner with a play icon. It goes away when the queue or station is changed
+  elsewhere, for example in the Sonos app (checked every 10 seconds).
 - Above the buttons: cover, title and artist of what is playing, the position in the queue (`3/10`), play/pause, next track
-  and volume. Radio shows the current song when the station sends it, otherwise the program.
+  and volume. The play/pause icon shows the state: a yellow play icon while playing, a blue pause icon when paused. Radio shows the current song when the station sends it, otherwise the program.
 
 Shuffle queues the tracks in a new random order on every tap, so the position counts 1/10, 2/10, ...
 If you turn on shuffle in the Sonos app instead, Sonos reports positions in the original order, so the number jumps.
 
-Presets are stored per HA user. Pictures are stored as small copies, so they keep working when Sonos is off.
+Pictures are stored as small copies, so they keep working when Sonos is off.
 The integration (not your phone) talks to the speakers, so only Home Assistant needs to reach them.
 Playlists created by this integration are always prefixed `HA: `; your own Sonos playlists are never touched.
 When you clear a button or save something else on it, the playlist captured for it is deleted.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 
 import voluptuous as vol
 
@@ -18,6 +18,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from . import capture
 from .const import DOMAIN, FRONTEND_URL, VERSION
+from .setups import Conflict, NotAllowed, Setups
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,6 +44,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ws_remove,
         ws_play,
         ws_active,
+        ws_get,
+        ws_save,
     ):
         websocket_api.async_register_command(hass, command)
     return True
@@ -60,10 +63,6 @@ def _speaker_ip(hass: HomeAssistant, entity_id: str) -> str:
 
 
 _ENTITY = {vol.Required("entity_id"): str}
-
-
-def _track_key(uri: str | None) -> str:
-    return unquote(uri or "").split("?")[0]
 
 
 async def _run(hass: HomeAssistant, connection, msg, func, *args):
@@ -195,6 +194,7 @@ async def ws_remove(hass: HomeAssistant, connection, msg) -> None:
         vol.Required("kind"): vol.In(
             ["playlist", "container", "link", "track", "radio", "input"]
         ),
+        vol.Optional("button", default=""): str,
         vol.Required("preset_id"): str,  # playlist title, or the uri/link for the other kinds
         vol.Optional("meta", default=""): str,
         vol.Optional("shuffle", default=True): bool,
@@ -207,11 +207,15 @@ async def ws_play(hass: HomeAssistant, connection, msg) -> None:
     args = (msg["kind"], msg["preset_id"], msg["meta"], msg["shuffle"], msg["repeat"])
     if (result := await _run(hass, connection, msg, capture.play, *args)) is None:
         return
-    uris, shuffle_rest = result
-    hass.data.setdefault(DOMAIN, {})[msg["entity_id"]] = (
-        msg["preset_id"],
-        {_track_key(u) for u in uris},
-    )
+    _, shuffle_rest = result
+    playing = {"id": msg["preset_id"], "button": msg["button"], "print": None}
+    try:
+        ip = _speaker_ip(hass, msg["entity_id"])
+        playing["print"] = await hass.async_add_executor_job(capture.fingerprint, ip)
+    except Exception as err:  # noqa: BLE001 - the music plays; the button just isn't marked
+        _LOGGER.warning("Can't tell what %s plays: %r", msg["entity_id"], err)
+    if setups := hass.data.get(DOMAIN):
+        setups.set_playing(msg["entity_id"], playing)
     connection.send_result(msg["id"])
     if shuffle_rest:
         try:
@@ -221,21 +225,110 @@ async def ws_play(hass: HomeAssistant, connection, msg) -> None:
 
 
 @websocket_api.websocket_command({vol.Required("type"): "sonos_selector/active", **_ENTITY})
-@callback
-def ws_active(hass: HomeAssistant, connection, msg) -> None:
-    """Which captured preset is playing (remembered from the last play, so any device can show it)."""
-    if not connection.user.permissions.check_entity(msg["entity_id"], POLICY_READ):
+@websocket_api.async_response
+async def ws_active(hass: HomeAssistant, connection, msg) -> None:
+    """Which button's music the speaker plays, and the version of the buttons.
+
+    Started tells whether a button started something here at all. If it did but the queue is
+    another one now, id is None.
+    """
+    entity_id = msg["entity_id"]
+    if not connection.user.permissions.check_entity(entity_id, POLICY_READ):
         connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Unauthorized")
         return
-    preset, uris = hass.data.get(DOMAIN, {}).get(msg["entity_id"], (None, set()))
-    state = hass.states.get(msg["entity_id"])
-    current = _track_key(state.attributes.get("media_content_id")) if state else ""
-    connection.send_result(msg["id"], {"id": preset if current and current in uris else None})
+    if (setups := hass.data.get(DOMAIN)) is None:
+        connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
+        return
+    setup = setups.current(entity_id, connection.user.id)
+    result = {"id": None, "button": None, "started": False, "v": setup["v"] if setup else None}
+    if (playing := setups.playing(entity_id)) and playing["print"]:
+        result["started"] = True
+        try:
+            now = await hass.async_add_executor_job(capture.fingerprint, _speaker_ip(hass, entity_id))
+            if now == playing["print"]:
+                result |= {"id": playing["id"], "button": playing["button"]}
+        except Exception as err:  # noqa: BLE001 - speaker is off or busy
+            _LOGGER.debug("Can't tell what %s plays: %r", entity_id, err)
+    connection.send_result(msg["id"], result)
+
+
+@callback
+def async_remove_playlists(hass: HomeAssistant, entity_id: str, names: set[str]) -> None:
+    """Delete captured playlists in the background."""
+
+    async def remove() -> None:
+        for name in names:
+            try:
+                await hass.async_add_executor_job(capture.remove, _speaker_ip(hass, entity_id), name)
+            except Exception as err:  # noqa: BLE001 - only leaves an unused playlist behind
+                _LOGGER.warning("Could not delete the Sonos playlist %s: %r", name, err)
+
+    if names:
+        hass.async_create_task(remove())
+
+
+@websocket_api.websocket_command({vol.Required("type"): "sonos_selector/get", **_ENTITY})
+@websocket_api.async_response
+async def ws_get(hass: HomeAssistant, connection, msg) -> None:
+    """The buttons this user sees."""
+    if not connection.user.permissions.check_entity(msg["entity_id"], POLICY_READ):
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Unauthorized")
+    elif (setups := hass.data.get(DOMAIN)) is None:
+        connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
+    else:
+        connection.send_result(msg["id"], await setups.async_get(msg["entity_id"], connection.user))
+
+
+_SIZE = vol.All(int, vol.Range(min=0, max=4))
+_BUTTON = vol.Schema(
+    {
+        vol.Required("id"): vol.All(str, vol.Length(min=1, max=20)),
+        **{vol.Required(k): _SIZE for k in "xywh"},
+        vol.Required("p"): vol.Any(None, dict),
+    }
+)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "sonos_selector/save",
+        **_ENTITY,
+        vol.Required("base"): vol.Any(None, int),  # the version the card started from
+        vol.Required("rev"): int,
+        vol.Required("buttons"): vol.All([_BUTTON], vol.Length(max=16)),
+    }
+)
+@websocket_api.async_response
+async def ws_save(hass: HomeAssistant, connection, msg) -> None:
+    """Store the buttons, for everyone or for this user."""
+    entity_id = msg["entity_id"]
+    if not connection.user.permissions.check_entity(entity_id, POLICY_CONTROL):
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Unauthorized")
+        return
+    if (setups := hass.data.get(DOMAIN)) is None:
+        connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
+        return
+    try:
+        setup, unused = await setups.async_save(
+            entity_id, connection.user, msg["base"], msg["rev"], msg["buttons"]
+        )
+    except Conflict as err:
+        connection.send_error(msg["id"], "conflict", str(err))
+        return
+    except NotAllowed as err:
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, str(err))
+        return
+    async_remove_playlists(hass, entity_id, unused)
+    connection.send_result(msg["id"], {"v": setup["v"]})
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    setups = Setups(hass)
+    await setups.async_load(shared=entry.data.get("shared", False))
+    hass.data[DOMAIN] = setups
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    hass.data.pop(DOMAIN, None)
     return True

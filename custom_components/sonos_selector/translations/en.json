@@ -3,11 +3,42 @@
     "step": {
       "user": {
         "title": "Sonos Selector",
-        "description": "Adds the Sonos Selector card and its capture service. The Sonos integration must already be set up."
+        "description": "Adds the Sonos Selector card and its capture service. The Sonos integration must already be set up.\n\nEveryone shares the same buttons to begin with. You can change that afterwards with the integration's *Configure* button."
       }
     },
     "abort": {
       "single_instance_allowed": "Sonos Selector is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Sonos Selector",
+        "data": {
+          "buttons": "Buttons",
+          "admin_only": "Only administrators can change the buttons"
+        },
+        "data_description": {
+          "buttons": "Applies to all speakers. If you change from shared to separate, every user starts with a copy of the shared buttons.",
+          "admin_only": "Others can still play them. Covers what is on the buttons as well as their place and size."
+        }
+      },
+      "confirm_shared": {
+        "title": "Delete everyone's own buttons?",
+        "description": "The buttons that **{user}** has now will become the shared buttons for everyone.\n\n**All other users' own buttons will be deleted**, including the Sonos playlists that were captured for them. This can't be undone."
+      }
+    },
+    "abort": {
+      "not_loaded": "Sonos Selector isn't running. Restart Home Assistant and try again.",
+      "unknown_user": "Can't tell which user you are. Log in and try again."
+    }
+  },
+  "selector": {
+    "buttons": {
+      "options": {
+        "shared": "The same for everyone",
+        "per_user": "Each user has their own"
+      }
     }
   }
 }

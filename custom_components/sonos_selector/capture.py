@@ -6,6 +6,7 @@ import base64
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import partial
+import hashlib
 import io
 import random
 import re
@@ -463,6 +464,34 @@ def play(ip: str, kind: str, ref: str, meta: str, shuffle: bool, repeat: bool):
         _start(c, mode)
     more = shuffle and not mode.startswith("SHUFFLE") and size - 1 > HEAD_START
     return uris, partial(_shuffle_rest, c, token, size) if more else None
+
+
+# Last seen queue per speaker: (update id, size, fingerprint).
+_queues: dict[str, tuple[int, int, str]] = {}
+
+
+def _track_key(uri: str | None) -> str:
+    return unquote(uri or "").split("?")[0]
+
+
+def fingerprint(ip: str) -> str:
+    """Identifies what the speaker plays from: the tracks in the queue in any order, or the station.
+
+    Cheap to ask often: the queue is only read again when Sonos says it changed.
+    """
+    c = _coordinator(ip)
+    uri = c.avTransport.GetMediaInfo([("InstanceID", 0)])["CurrentURI"] or ""
+    if not uri.startswith("x-rincon-queue:"):
+        return "uri:" + _track_key(uri)
+    with _locks[c.uid]:  # not while play() fills or shuffles it
+        page = c.get_queue(max_items=1)
+        seen = (page.update_id, page.total_matches)
+        if (known := _queues.get(c.uid)) and known[:2] == seen:
+            return known[2]
+        keys = sorted(_track_key(_uri(t)) for t in _queue(c))
+    result = "queue:" + hashlib.sha1("\n".join(keys).encode()).hexdigest()
+    _queues[c.uid] = (*seen, result)
+    return result
 
 
 def remove(ip: str, playlist: str) -> bool:
