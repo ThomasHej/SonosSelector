@@ -45,6 +45,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ws_play,
         ws_active,
         ws_queue,
+        ws_covers,
         ws_jump,
         ws_get,
         ws_save,
@@ -231,6 +232,20 @@ async def ws_play(hass: HomeAssistant, connection, msg) -> None:
 async def ws_queue(hass: HomeAssistant, connection, msg) -> None:
     """List the tracks in the queue."""
     if (result := await _run(hass, connection, msg, capture.queue)) is not None:
+        connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "sonos_selector/covers",
+        **_ENTITY,
+        vol.Required("uris"): vol.All([str], vol.Length(max=20)),
+    }
+)
+@websocket_api.async_response
+async def ws_covers(hass: HomeAssistant, connection, msg) -> None:
+    """Small covers for the track list."""
+    if (result := await _run(hass, connection, msg, capture.covers, msg["uris"])) is not None:
         connection.send_result(msg["id"], result)
 
 

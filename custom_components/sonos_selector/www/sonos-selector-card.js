@@ -6,7 +6,6 @@ const ICONS = {
   link: "M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z",
   down: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z",
   prev: "M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z",
-  mute: "M16.5 12A4.5 4.5 0 0 0 14 8v2.2l2.45 2.45c.03-.2.05-.42.05-.65zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73L19.73 21 21 19.73 4.27 3zM12 4L9.91 6.09 12 8.18V4z",
   back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
   plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
   folder: "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z",
@@ -16,10 +15,19 @@ const ICONS = {
   album: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 14.5c-2.49 0-4.5-2.01-4.5-4.5S9.51 7.5 12 7.5s4.5 2.01 4.5 4.5-2.01 4.5-4.5 4.5zm0-5.5c-.55 0-1 .45-1 1s.45 1 1 1 1-.45 1-1-.45-1-1-1z",
   artist: "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z",
   next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
-  vol: "M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z",
 };
 const ON = "#d98332"; // the button while music plays
 const icon = (p, s = 24) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24"><path fill="currentColor" d="${p}"/></svg>`;
+const BARS = `<div class="eq"><i></i><i></i><i></i></div>`; // moves while music plays
+// Bars and how they move. The negative delay keeps them in step when something is drawn again.
+const barsCss = () => `
+        :host { --t: -${Date.now() % 12000}ms; }
+        .eq { display: flex; gap: 2px; }
+        .eq i { flex: 1; background: currentColor; border-radius: 1px; transform-origin: bottom; transform: scaleY(.6); animation: eq .8s ease-in-out var(--t) infinite alternate; }
+        .eq i:nth-child(2) { animation-duration: .6s; animation-direction: alternate-reverse; }
+        .eq i:nth-child(3) { animation-duration: 1s; }
+        @keyframes eq { from { transform: scaleY(.25); } to { transform: scaleY(1); } }
+        @media (prefers-reduced-motion: reduce) { .eq i { animation: none; } }`;
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const kindIcon = (cls, type, title) => {
   const t = `${cls || ""} ${type || ""} ${title || ""}`.toLowerCase();
@@ -170,7 +178,7 @@ class SonosSelectorCard extends HTMLElement {
     if (!config.entity) throw new Error("Set 'entity' to a media_player");
     if (this._config && this._config.entity !== config.entity) {
       this._data = readData(null); // never show or save another speaker's presets
-      this._dialog = null;
+      this._dialog = this._pic = null;
       this._err = null;
     }
     if (this._config && this._config.entity !== config.entity) this._chosen = undefined;
@@ -238,6 +246,7 @@ class SonosSelectorCard extends HTMLElement {
     this._switched();
   }
   _switched() {
+    this._pic = null;
     this._menu = false;
     this._endStart();
     this._endPress();
@@ -557,8 +566,43 @@ class SonosSelectorCard extends HTMLElement {
     return `${d.error ? `<div class="msg err">${esc(d.error)}</div>` : ""}${!d.tracks ? (d.error ? "" : `<div class="sec"><div class="bar"></div></div>`)
       : !d.tracks.length ? `<div class="msg">The queue is empty.</div>`
       : d.tracks.map((t, i) => `<button class="tr ${i === cur ? "cur" : ""}" data-tr="${i}" ${d.want === null ? "" : "disabled"} ${i === cur ? 'aria-current="true"' : ""}>
-        <span class="no">${d.want === i ? `<i class="sm"></i>` : i === cur ? icon(this._state.state === "playing" ? ICONS.play : ICONS.pause, 20) : i + 1}</span>
-        <span class="tn"><b>${esc(t.title || "Unknown track")}</b><small>${esc(t.artist)}</small></span></button>`).join("")}`;
+        <span class="no">${i + 1}</span><span class="th">${icon(ICONS.music, 20)}${this._thumbs?.[t.uri] ? `<img src="${esc(this._thumbs[t.uri])}" alt="">` : ""}</span>
+        <span class="tn"><b>${esc(t.title || "Unknown track")}</b><small>${esc(t.artist)}</small></span>
+        ${d.want === i ? `<i class="sm"></i>` : i === cur ? `<div class="bdg">${this._state.state === "playing" ? BARS : icon(ICONS.pause, 18)}</div>` : ""}</button>`).join("")}`;
+  }
+
+  // Covers are fetched for the rows in view only, a few at a time.
+  _watchThumbs() {
+    this._seen?.disconnect();
+    const d = this._dialog;
+    if (d?.view !== "queue" || !d.tracks) return;
+    const all = (this._thumbs = this._thumbs || {}), view = (d.inView = new Set());
+    this._seen = new IntersectionObserver((list) => {
+      list.forEach((x) => { const u = d.tracks[+x.target.dataset.tr]?.uri; if (x.isIntersecting) view.add(u); else view.delete(u); });
+      clearTimeout(d.thumbT);
+      d.thumbT = setTimeout(() => this._loadThumbs(d), 100); // not while scrolling fast
+    }, { root: this.shadowRoot.querySelector(".dl"), rootMargin: "150px" });
+    this.shadowRoot.querySelectorAll("[data-tr]").forEach((el) => { if (!(d.tracks[+el.dataset.tr].uri in all)) this._seen.observe(el); });
+  }
+  async _loadThumbs(d) {
+    if (d.busy) return;
+    d.busy = true;
+    while (this._dialog === d) {
+      const uris = [...d.inView].filter((u) => u && !(u in this._thumbs)).slice(0, 8);
+      if (!uris.length) break;
+      let got = {};
+      try { got = await this._ws("covers", { uris }); } catch (_) {} // the icon stays
+      uris.forEach((u) => (this._thumbs[u] = got[u] || ""));
+      if (this._dialog !== d) break;
+      this.shadowRoot.querySelectorAll("[data-tr]").forEach((el) => {
+        const u = d.tracks[+el.dataset.tr]?.uri, th = el.querySelector(".th");
+        if (!got[u] || !uris.includes(u) || th.querySelector("img")) return;
+        const im = document.createElement("img");
+        im.alt = ""; im.src = got[u]; im.onerror = () => im.remove();
+        th.appendChild(im);
+      });
+    }
+    d.busy = false;
   }
 
   // What plays, as shown on the card.
@@ -569,10 +613,27 @@ class SonosSelectorCard extends HTMLElement {
     const artist = (at.media_artist || "").replace(/^\s*\/\s*/, "");
     const from = radio ? (station(at.media_channel) === title ? "" : station(at.media_channel))
       : active?.p.title || (at.media_playlist || "").replace(/^HA: (.*?)( \(\d+\))?$/, "$1");
-    const cover = live && at.entity_picture ? (at.entity_picture.startsWith("/") ? this._hass.hassUrl(at.entity_picture) : at.entity_picture) : "";
+    const cover = !live ? "" : this._cover(!at.entity_picture ? "" : at.entity_picture.startsWith("/") ? this._hass.hassUrl(at.entity_picture) : at.entity_picture, !radio);
     // Without a picture of its own (radio, often), use the one on the button.
     const own = live ? (start ? this._p(start.slot) : active?.p)?.img : null;
     return { live, radio, title, artist, from, cover, own };
+  }
+  // The last cover stays until the next one is loaded. Between two tracks Home Assistant may have
+  // none for a moment; without this the button's picture would flash by.
+  _cover(url, hold) {
+    const c = (this._pic = this._pic || { want: "", shown: "" });
+    if (url === c.want) return c.shown;
+    c.want = url;
+    clearTimeout(c.timer);
+    const none = () => { if (c.want === url && c.shown && this._pic === c) { c.shown = ""; this._redraw(); } };
+    const fail = () => { if (hold) c.timer = setTimeout(none, 3000); else none(); };
+    if (url) {
+      const i = (c.img = new Image());
+      i.onload = () => { if (c.want === url && this._pic === c) { c.shown = url; this._redraw(); } };
+      i.onerror = () => { if (c.want === url) fail(); };
+      i.src = url;
+    } else if (hold) fail(); else c.shown = "";
+    return c.shown;
   }
   // A CSS animation moves the bar, so nothing needs redrawing.
   _progressHtml() {
@@ -802,15 +863,21 @@ class SonosSelectorCard extends HTMLElement {
   // ---- shown as a button that opens the player on the whole screen ----
   get _isTile() { return !!this._config?.button && !this.embedded; }
   _renderTile(s) {
-    const c = this._config, at = s.attributes, playing = s.state === "playing", wait = this._pressed;
-    const pic = c.cover && playing && (at.entity_picture ? this._hass.hassUrl(at.entity_picture) : this._activeButton()?.p.img);
-    const own = c.cover && playing && this._activeButton()?.p.img;
+    const c = this._config, playing = s.state === "playing", wait = this._pressed;
+    const now = c.cover && playing ? this._track() : null, pic = now && (now.cover || now.own);
+    // A chosen icon stays; otherwise moving bars while playing and a pause sign when not.
+    const own = c.icon && c.icon !== "mdi:music" ? `<ha-icon icon="${esc(c.icon)}"></ha-icon>` : null;
+    const bars = wait ? wait.to === "playing" : playing;
     const text = this._hass.formatEntityState?.(s) || s.state, name = c.title || "Music";
     const focused = !!this.shadowRoot.activeElement;
     this._shown = this._all.map((e) => this._hass.states[e]);
     this.shadowRoot.innerHTML = `
       <style>
         :host { display: block; height: 100%; }
+        ${barsCss()}
+        .i .eq { width: 100%; height: 100%; gap: 3.5cqmin; box-sizing: border-box; padding: 3cqmin 2cqmin; }
+        .i .eq i { border-radius: 1cqmin; ${wait ? "animation: none;" : ""} }
+        .i svg { width: 100%; height: 100%; display: block; }
         ha-card { display: block; box-sizing: border-box; width: 100%; height: 100%; aspect-ratio: 1; overflow: hidden; cursor: pointer; container-type: size;
           user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
         ha-card:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
@@ -824,13 +891,9 @@ class SonosSelectorCard extends HTMLElement {
         .s { font-size: clamp(10px, 5.2cqmin, 22px); color: var(--secondary-text-color); }
       </style>
       <ha-card tabindex="0" role="button" aria-label="${esc(name)}, ${esc(text)}"><div class="t ${s.state === "unavailable" ? "off" : ""}">
-        <div class="i">${pic ? `<img src="${esc(pic)}" alt="">` : `<ha-icon icon="${esc(c.icon || "mdi:music")}"></ha-icon>`}</div>
+        <div class="i">${pic ? `<img src="${esc(pic)}" alt="">` : own || (bars ? BARS : icon(ICONS.pause))}</div>
         <div class="n">${esc(name)}</div><div class="s">${esc(text)}</div></div></ha-card>`;
-    const img = this.shadowRoot.querySelector("img"), el = this.shadowRoot.querySelector("ha-card");
-    if (img) img.onerror = () => { // the button's picture, or else the icon
-      if (own && img.getAttribute("src") !== own) { img.src = own; return; }
-      const ic = document.createElement("ha-icon"); ic.setAttribute("icon", c.icon || "mdi:music"); img.replaceWith(ic);
-    };
+    const el = this.shadowRoot.querySelector("ha-card");
     if (focused) el.focus({ preventScroll: true });
     let timer = null;
     const end = () => { clearTimeout(timer); this._pressing = false; };
@@ -907,7 +970,7 @@ class SonosSelectorCard extends HTMLElement {
       const css = Object.entries(pos(b)).map(([k, v]) => `${k}:${v}`).join(";"), name = p ? p.title : "Empty button";
       return `<div class="slot ${this._look(p, b)} ${active?.id === b.id ? "active" : ""} ${start?.slot === b.id ? "wait" : ""}" data-i="${b.id}" style="${css}"
         role="button" tabindex="0" aria-label="${esc(moving ? `${name}, column ${b.x + 1}, row ${b.y + 1}, ${b.w} by ${b.h}` : name)}" title="${p || moving ? "" : "Hold to set"}">
-        ${this._face(p, b)}${active?.id === b.id ? `<div class="fr"></div><div class="now" title="${playing ? "Playing" : "Paused"}">${playing ? "<div class=\"eq\"><i></i><i></i><i></i></div>" : icon(ICONS.pause, 24)}</div>` : ""}${moving && p ? `<button class="rm" title="Delete" aria-label="Delete ${esc(name)}">✕</button>` : ""}${moving ? `<div class="rz">${icon(ICONS.resize, 18)}</div>` : ""}
+        ${this._face(p, b)}${active?.id === b.id ? `<div class="fr"></div><div class="now" title="${playing ? "Playing" : "Paused"}">${playing ? BARS : icon(ICONS.pause, 24)}</div>` : ""}${moving && p ? `<button class="rm" title="Delete" aria-label="Delete ${esc(name)}">✕</button>` : ""}${moving ? `<div class="rz">${icon(ICONS.resize, 18)}</div>` : ""}
       </div>`;
     }).join("");
     const { radio, title, artist, from, cover, own } = this._track();
@@ -921,7 +984,7 @@ class SonosSelectorCard extends HTMLElement {
     const menu = many && !moving ? `${this._menu ? `<div class="mb" id="mb"></div>` : ""}<div class="sps" ${this._menu ? "" : "hidden"}>${speakers.map((e) => {
       const st = this._hass.states[e].state;
       return `<button class="sp ${e === me ? "me" : ""}" data-sp="${esc(e)}" aria-pressed="${e === me}" ${st === "unavailable" ? "disabled" : ""}>
-        <span>${esc(this._name(e))}${st === "unavailable" ? " (not available)" : ""}</span>${this._group(e).length > 1 ? icon(ICONS.link, 18) : ""}${st === "playing" ? `<i class="on">${icon(ICONS.play, 16)}</i>` : ""}</button>`;
+        <span>${esc(this._name(e))}${st === "unavailable" ? " (not available)" : ""}</span>${this._group(e).length > 1 ? icon(ICONS.link, 18) : ""}${st === "playing" ? `<div class="bdg on">${BARS}</div>` : ""}</button>`;
     }).join("")}<button class="sp gr" id="group">${icon(ICONS.link, 20)}<span>Group speakers</span></button></div>` : "";
     const skip = live && (inQueue || at.media_duration);
 
@@ -931,6 +994,7 @@ class SonosSelectorCard extends HTMLElement {
     const sel = act?.id === "lbl" ? [act.selectionStart, act.selectionEnd] : null;
     const scroll = root.querySelector(".dl")?.scrollTop;
     this._shown = this._all.map((e) => this._hass.states[e]);
+    const pics = ["art", "bgart", "bigart"].map((id) => root.getElementById(id));
     root.innerHTML = `
       <style>
         ha-card { padding: 12px; position: relative; }
@@ -939,11 +1003,11 @@ class SonosSelectorCard extends HTMLElement {
         .room, .ib, .cnt { flex: none; border: none; background: none; color: var(--primary-text-color); font: inherit; padding: 0; cursor: pointer; display: flex; align-items: center; justify-content: center; border-radius: 20px;
           -webkit-tap-highlight-color: transparent; }
         .ib { width: 40px; height: 40px; }
-        .room { max-width: 60%; height: 40px; padding: 0 4px 0 10px; gap: 4px; }
+        .room { font-size: 1.2em; font-weight: 500; max-width: 60%; height: 40px; padding: 0 4px 0 10px; gap: 4px; }
         .room span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .room svg { flex: none; }
         .room[aria-expanded=true] svg { transform: rotate(180deg); }
-        .room small { color: var(--primary-color); font-weight: 500; }
+        .room small { font-size: .75em; color: var(--primary-color); }
         .room:focus-visible, .ib:focus-visible, .cnt:focus-visible, .np .art:focus-visible, .tr:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
         .grid { position: relative; width: 100%; aspect-ratio: 1; }
         .grid .slot { position: absolute; }
@@ -980,15 +1044,14 @@ class SonosSelectorCard extends HTMLElement {
         .fr { position: absolute; inset: -2px; border: 5px solid ${YELLOW}; border-radius: 16px; pointer-events: none; }
         .fr::after { content: ""; position: absolute; inset: 0; border-radius: 11px; box-shadow: inset 0 0 22px 5px ${YELLOW}; opacity: 0; }
         .play .fr::after { animation: glow 2.4s ease-in-out var(--t) infinite; }
-        .eq { position: absolute; top: 8px; right: 8px; width: 19px; height: 17px; display: flex; gap: 2px; }
-        .eq i { flex: 1; background: #000; border-radius: 1px; transform-origin: bottom; transform: scaleY(.6); animation: eq .8s ease-in-out var(--t) infinite alternate; }
-        .eq i:nth-child(2) { animation-duration: .6s; animation-direction: alternate-reverse; }
-        .eq i:nth-child(3) { animation-duration: 1s; }
-        .slot.small .eq { top: 6px; right: 6px; width: 14px; height: 12px; }
+        ${barsCss()}
+        .now .eq { position: absolute; top: 8px; right: 8px; width: 19px; height: 17px; }
+        .bdg { flex: none; width: 26px; height: 26px; border-radius: 50%; background: ${YELLOW}; color: #000; display: flex; align-items: center; justify-content: center; }
+        .bdg .eq { width: 13px; height: 12px; }
+        .slot.small .now .eq { top: 6px; right: 6px; width: 14px; height: 12px; }
         .moving .fr::after, .moving .eq i { animation: none; }
         @keyframes glow { 0%, 100% { opacity: .1; } 50% { opacity: .9; } }
-        @keyframes eq { from { transform: scaleY(.25); } to { transform: scaleY(1); } }
-        @media (prefers-reduced-motion: reduce) { .play .fr::after, .eq i { animation: none; } }
+        @media (prefers-reduced-motion: reduce) { .play .fr::after { animation: none; } }
         .slot.small .now { width: 40px; height: 40px; }
         .slot.small .now svg { width: 18px; height: 18px; top: 3px; right: 3px; }
         .rm { position: absolute; left: 0; top: 0; width: 34px; height: 34px; border: none; padding: 0; border-radius: 0 0 12px 0; cursor: pointer; display: flex; align-items: center; justify-content: center;
@@ -1011,7 +1074,6 @@ class SonosSelectorCard extends HTMLElement {
           -webkit-tap-highlight-color: transparent; }
         .sp span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .sp svg { flex: none; display: block; }
-        .sp i { flex: none; width: 16px; height: 16px; border-radius: 50%; background: ${YELLOW}; color: #000; }
         .sp.me { background: var(--secondary-background-color); font-weight: 500; }
         .sp.gr { margin-top: 6px; border-top: 1px solid var(--divider-color); border-radius: 0 0 10px 10px; color: var(--primary-color); }
         .sp:disabled { opacity: .4; cursor: default; }
@@ -1019,14 +1081,17 @@ class SonosSelectorCard extends HTMLElement {
         .tr { width: 100%; min-height: 52px; padding: 4px 16px 4px 8px; display: flex; align-items: center; gap: 8px; border: none; background: none; color: var(--primary-text-color); font: inherit; text-align: left; cursor: pointer; }
         .tr:hover { background: var(--secondary-background-color); }
         .tr:disabled { cursor: default; }
-        .tr .no { flex: none; width: 40px; display: flex; justify-content: center; font-size: .85em; font-variant-numeric: tabular-nums; color: var(--secondary-text-color); }
+        .tr .th { position: relative; flex: none; width: 44px; height: 44px; margin-right: 4px; border-radius: 6px; overflow: hidden; display: flex; align-items: center; justify-content: center;
+          background: var(--secondary-background-color); color: var(--secondary-text-color); }
+        .tr .th img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .tr .no { flex: none; width: 30px; display: flex; justify-content: center; font-size: .85em; font-variant-numeric: tabular-nums; color: var(--secondary-text-color); }
         .tr .tn { flex: 1; min-width: 0; }
         .tr b, .tr small { display: block; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .tr small { color: var(--secondary-text-color); }
         .tr.cur { box-shadow: inset 4px 0 ${YELLOW}; background: var(--secondary-background-color); }
         .tr.cur b { font-weight: 500; }
         .tr.cur .no { color: var(--primary-text-color); }
-        .sm { width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%; border: 3px solid var(--divider-color); border-top-color: var(--primary-color); animation: spin .8s linear infinite; }
+        .sm { flex: none; width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%; border: 3px solid var(--divider-color); border-top-color: var(--primary-color); animation: spin .8s linear infinite; }
         .ov.big { flex-direction: column; gap: 14px; padding: 16px; box-sizing: border-box; background: rgba(0,0,0,.88); color: #fff; text-align: center; cursor: pointer; }
         .big .pi { position: relative; width: min(100%, calc(100vh - 150px)); aspect-ratio: 1; border-radius: 12px; overflow: hidden; display: flex; align-items: center; justify-content: center; background: #333; }
         .big .pi img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #111; }
@@ -1069,7 +1134,7 @@ class SonosSelectorCard extends HTMLElement {
         .nx:hover { background: var(--secondary-background-color); }
         .nx:disabled { opacity: .3; cursor: default; background: none; }
         .vol { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; margin-left: 8px; color: var(--secondary-text-color); }
-        .vol svg { flex: none; }
+        .vol.mut .rng { filter: grayscale(1); opacity: .5; }
         .rng { --v: 0%; -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 44px; margin: 0; background: transparent; outline: none; cursor: pointer; }
         .rng::-webkit-slider-runnable-track { height: 6px; border-radius: 3px;
           background: linear-gradient(to right, var(--primary-color) var(--v), var(--divider-color, #ccc) var(--v)); }
@@ -1135,10 +1200,10 @@ class SonosSelectorCard extends HTMLElement {
         .df { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--divider-color); }
       </style>
       <ha-card>
-        <div class="top">${moving || !(cover || own) ? "" : `<div class="bg" aria-hidden="true">${own ? `<img src="${esc(own)}" alt="" decoding="sync">` : ""}${cover ? `<img id="bgart" src="${esc(cover)}" alt="" decoding="sync">` : ""}</div>`}
+        <div class="top">${moving || !(cover || own) ? "" : `<div class="bg" aria-hidden="true"><img id="bgart" src="${esc(cover || own)}" alt="" decoding="sync"></div>`}
         ${head}${moving ? `<div class="arr"><div class="hint">Drag a button to move it. Drag its corner to change the size. ✕ deletes what is on it.${this._info ? ` ${this._info.shared ? "Everyone shares these buttons." : "These are your own buttons; other users have theirs."}` : ""}</div>
           ${this.embedded ? "" : `<button class="b" id="undo">Cancel</button><button class="b pri" id="done" ${this._dirty ? "" : "disabled"}>Save</button>`}</div>` : `<div class="np">
-          <button class="art" id="big" ${cover || own ? "" : "disabled"} title="Show large" aria-label="Show the picture large">${icon(radio ? ICONS.radio : ICONS.music, 34)}${own ? `<img src="${esc(own)}" alt="">` : ""}${cover ? `<img id="art" src="${esc(cover)}" alt="">` : ""}${live ? this._progressHtml() : ""}</button>
+          <button class="art" id="big" ${cover || own ? "" : "disabled"} title="Show large" aria-label="Show the picture large">${icon(radio ? ICONS.radio : ICONS.music, 34)}${cover || own ? `<img id="art" src="${esc(cover || own)}" alt="" decoding="sync">` : ""}${live ? this._progressHtml() : ""}</button>
           <div class="tt">${live ? `<div class="l1">${esc(title)}</div><div class="l2">${esc(artist)}</div>` : ""}
             <div class="ln"><div class="l3">${live ? esc(from) : ""}</div>${skip ? `<button class="ib" id="pv" title="Previous track" aria-label="Previous track">${icon(ICONS.prev, 26)}</button>
               ${inQueue ? `<button class="cnt" id="queue" title="Show all tracks" aria-label="Track ${at.queue_position} of ${at.queue_size}, show all">${at.queue_position}/${at.queue_size}</button>` : ""}
@@ -1146,12 +1211,14 @@ class SonosSelectorCard extends HTMLElement {
         </div>
         <div class="ctl">
           <button class="pp ${playing && !start ? "on" : ""}" id="pp" ${start || pressed ? "disabled" : ""} title="${doing}" aria-label="${doing}">${icon((pressed ? pressed.to === "playing" : playing && !start) ? ICONS.play : ICONS.pause, 48)}</button>
-          <div class="vol" ${at.is_volume_muted ? 'title="Muted"' : ""}>${icon(at.is_volume_muted ? ICONS.mute : ICONS.vol, 20)}${this._volHtml(me)}</div>
+          <div class="vol ${at.is_volume_muted ? "mut" : ""}" ${at.is_volume_muted ? 'title="Muted"' : ""}>${this._volHtml(me)}</div>
         </div>`}</div>
-        <div class="grid ${moving ? "moving" : ""} ${playing ? "play" : ""}" style="--t:-${Date.now() % 12000}ms">${btns}</div>
+        <div class="grid ${moving ? "moving" : ""} ${playing ? "play" : ""}">${btns}</div>
         ${this._err ? `<div class="msg err">${esc(this._err)}</div>` : ""}${menu}
       </ha-card>
       ${this._dialog ? this._dialogHtml() : ""}`;
+    // The same pictures are put back, so they don't blink.
+    pics.forEach((old) => { const now = old && root.getElementById(old.id); if (now && now.getAttribute("src") === old.getAttribute("src")) now.replaceWith(old); });
     this._bind();
     if (scroll) { const dl = root.querySelector(".dl"); if (dl) dl.scrollTop = scroll; }
     if (focus) {
@@ -1191,7 +1258,7 @@ class SonosSelectorCard extends HTMLElement {
         const off = this._hass.states[e].state === "unavailable", busy = e in d.want, on = busy ? d.want[e] : group.includes(e);
         return `<div class="gs"><label class="tog"><span>${esc(this._name(e))}${off ? " (not available)" : busy ? (on ? " - joining..." : " - leaving...") : ""}</span>
           <input type="checkbox" role="switch" data-join="${esc(e)}" ${on ? "checked" : ""} ${e === me || off || Object.keys(d.want).length ? "disabled" : ""}></label>
-          ${off ? "" : `<div class="vol">${icon(ICONS.vol, 20)}${this._volHtml(e)}</div>`}</div>`;
+          ${off ? "" : `<div class="vol ${this._hass.states[e].attributes.is_volume_muted ? "mut" : ""}">${this._volHtml(e)}</div>`}</div>`;
       }).join("")}
       ${d.error ? `<div class="err">${esc(d.error)}</div>` : ""}</div>`;
   }
@@ -1284,7 +1351,7 @@ class SonosSelectorCard extends HTMLElement {
   _dialogHtml() {
     if (this._dialog.view === "cover") {
       const t = this._track();
-      return `<div class="ov big" id="ov" role="dialog" aria-modal="true" aria-label="${esc(t.title)}, close" tabindex="0"><div class="pi">${icon(ICONS.music, 80)}${t.own ? `<img src="${esc(t.own)}" alt="">` : ""}${t.cover ? `<img id="bigart" src="${esc(t.cover)}" alt="">` : ""}</div>
+      return `<div class="ov big" id="ov" role="dialog" aria-modal="true" aria-label="${esc(t.title)}, close" tabindex="0"><div class="pi">${icon(ICONS.music, 80)}${t.cover || t.own ? `<img id="bigart" src="${esc(t.cover || t.own)}" alt="" decoding="sync">` : ""}</div>
         <div class="cap"><b>${esc(t.title)}</b><div>${esc(t.artist)}</div></div></div>`;
     }
     const d = this._dialog, p = this._p(d.slot), f = d.form;
@@ -1369,12 +1436,6 @@ class SonosSelectorCard extends HTMLElement {
   }
   _bind() {
     const r = this.shadowRoot;
-    const art = r.getElementById("art");
-    if (art) art.onerror = () => { const b = art.parentElement; art.remove(); if (!b.querySelector("img")) b.disabled = true; }; // the icon is behind it
-    const bigart = r.getElementById("bigart");
-    if (bigart) bigart.onerror = () => bigart.remove();
-    const bg = r.getElementById("bgart");
-    if (bg) bg.onerror = () => bg.remove();
     if (this._arranging) { this._bindArrange(); return; }
     r.querySelectorAll(".grid .slot").forEach((el) => {
       const i = el.dataset.i;
@@ -1408,6 +1469,8 @@ class SonosSelectorCard extends HTMLElement {
     click("room", () => { this._menu = !this._menu; this._render(); });
     click("mb", () => { this._menu = false; this._render(); });
     r.querySelector("ha-card").onkeydown = (e) => { if (e.key === "Escape" && this._menu) { this._menu = false; this._render(); } };
+    r.querySelectorAll(".tr img").forEach((im) => (im.onerror = () => im.remove()));
+    this._watchThumbs();
     r.querySelectorAll("[data-tr]").forEach((el) => (el.onclick = () => this._jump(+el.dataset.tr)));
     r.querySelectorAll("[data-sp]").forEach((el) => (el.onclick = () => this._choosePlayer(el.dataset.sp)));
     r.querySelectorAll("input[data-vol]").forEach((v) => {
@@ -1496,9 +1559,10 @@ class SonosSelectorCardEditor extends HTMLElement {
     if (!this._form) {
       this._form = document.createElement("ha-form");
       this._form.computeLabel = (s) => ({ entity: "Sonos player", others: "More speakers (optional)", title: "Title (optional)",
-        button: "Show as button", icon: "Icon", cover: "Show the cover while music plays" }[s.name]);
+        button: "Show as button", icon: "Icon (optional)", cover: "Show the cover while music plays" }[s.name]);
       this._form.computeHelper = (s) => ({ others: "Choose between them in the list at the top. They use the same buttons, and can be grouped.",
-        button: "A small button that opens the player on the whole screen. Hold it to play or pause." }[s.name]);
+        button: "A small button that opens the player on the whole screen. Hold it to play or pause.",
+        icon: "Without an icon it shows moving bars while music plays, and a pause sign when not." }[s.name]);
       this._form.addEventListener("value-changed", (e) => {
         const config = { ...e.detail.value };
         if (config.entity !== this._config.entity) delete config.layout; // it was made for the other speaker's buttons
@@ -1527,7 +1591,7 @@ class SonosSelectorCardEditor extends HTMLElement {
         { name: "others", selector: { entity: { domain: "media_player", integration: "sonos", multiple: true } } },
         { name: "title", selector: { text: {} } },
         { name: "button", selector: { boolean: {} } },
-        ...(tile ? [{ name: "icon", selector: { icon: { placeholder: "mdi:music" } } }, { name: "cover", selector: { boolean: {} } }] : []),
+        ...(tile ? [{ name: "icon", selector: { icon: {} } }, { name: "cover", selector: { boolean: {} } }] : []),
       ];
     }
     this._layout.style.display = this._config.entity && !tile ? "block" : "none"; // a button has nothing to arrange

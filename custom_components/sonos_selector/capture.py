@@ -12,7 +12,7 @@ import random
 import re
 import threading
 from types import SimpleNamespace
-from urllib.parse import unquote, urljoin
+from urllib.parse import quote, unquote, urljoin
 from uuid import uuid4
 from xml.etree import ElementTree
 
@@ -474,6 +474,39 @@ def queue(ip: str) -> list[dict]:
             {"title": t.title or "", "artist": getattr(t, "creator", "") or "", "uri": _uri(t)}
             for t in _queue(c)
         ]
+
+
+# Covers for the track list, by track uri. Spotify tells where a cover is in about 0.1 s; the
+# speaker needs about 2 s for each, so it is only asked for other music.
+_covers: dict[str, str] = {}
+
+
+def _small_cover(base: str, uri: str) -> str | None:
+    if m := re.search(r"spotify:track:(\w+)", unquote(uri)):
+        try:
+            if url := _spotify_info(f"https://open.spotify.com/track/{m[1]}").get("thumbnail_url"):
+                return url
+        except Exception:  # noqa: BLE001 - ask the speaker
+            pass
+    if not (img := _fetch(base, f"/getaa?s=1&u={quote(uri, safe='')}")):
+        return None
+    img.thumbnail((132, 132))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=80)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def covers(ip: str, uris: list[str]) -> dict[str, str]:
+    """Small pictures of these tracks: {uri: web address or data url}, without those that have none."""
+    base = f"http://{ip}:1400"
+    missing = [u for u in dict.fromkeys(uris) if u not in _covers]
+    with ThreadPoolExecutor(4) as pool:
+        found = dict(zip(missing, pool.map(partial(_small_cover, base), missing)))
+    if len(_covers) > 2000:
+        _covers.clear()
+    result = {u: _covers[u] for u in uris if u in _covers}
+    _covers.update({u: c for u, c in found.items() if c})
+    return result | {u: c for u, c in found.items() if c}
 
 
 def jump(ip: str, index: int, uri: str) -> int:

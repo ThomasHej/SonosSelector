@@ -15,9 +15,10 @@ entity: media_player.living_room
 title: Living room   # optional
 ```
 
-**As a button:** switch on *Show as button* in the card editor (`button: true`) for a small square button with icon, title and
+**As a button:** switch on *Show as button* in the card editor (`button: true`) for a small square button with a symbol, title and
 state, for example in a grid card. **Tap** opens the player on the whole screen, with an arrow at the top left to go back (the phone's back
-button works too). **Hold** plays or pauses. Choose the icon, or show the cover while music plays. It uses the same buttons as
+button works too). **Hold** plays or pauses. It shows moving bars while music plays and a pause sign when not. You can choose an icon
+instead, or show the cover while music plays. It uses the same buttons as
 your other cards with the same first speaker.
 
 ## Who has which buttons
