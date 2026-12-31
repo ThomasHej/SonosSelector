@@ -713,7 +713,8 @@ class SonosSelectorCard extends HTMLElement {
   // What plays, as shown on the card.
   _track() {
     const s = this._state, at = s.attributes, live = ["playing", "paused"].includes(s.state), start = this._start, active = this._activeButton();
-    const radio = !!at.media_channel, title = /^ZPSTR_/.test(at.media_title || "") ? "" : at.media_title || station(at.media_channel);
+    // Sonos writes a comma in a program's name as "\,"; Home Assistant cuts at the comma and keeps the backslash.
+    const radio = !!at.media_channel, title = /^ZPSTR_/.test(at.media_title || "") ? "" : (at.media_title || station(at.media_channel)).replace(radio ? /\\+\s*$/ : "", "");
     // DR sends "/ Artist - Title"; Home Assistant splits it but keeps the slash.
     const artist = (at.media_artist || "").replace(/^\s*\/\s*/, "");
     const from = radio ? (station(at.media_channel) === title ? "" : station(at.media_channel))
