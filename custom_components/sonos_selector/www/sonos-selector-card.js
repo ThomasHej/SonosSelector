@@ -979,7 +979,7 @@ class SonosSelectorCard extends HTMLElement {
           padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
           font-family: var(--ha-font-family-body, Roboto, Noto, sans-serif);
           --ha-card-background: var(--primary-background-color, #fafafa); --ha-card-border-width: 0; --ha-card-box-shadow: none; }
-        .w { margin: 0 auto; max-width: max(320px, calc(100vh - 322px)); max-width: max(320px, calc(100dvh - 322px)); }
+        .w { margin: 0 auto; max-width: max(320px, calc(100vh - 304px)); max-width: max(320px, calc(100dvh - 304px)); }
       </style>
       <div class="w" role="dialog" aria-modal="true" aria-label="${esc(name)}"></div>`;
     const card = document.createElement("sonos-selector-card"), { button: _, title: __, ...config } = this._config;
@@ -1040,7 +1040,7 @@ class SonosSelectorCard extends HTMLElement {
     const menu = many && !moving ? `${this._menu ? `<div class="mb" id="mb"></div>` : ""}<div class="sps" ${this._menu ? "" : "hidden"}>${speakers.map((e) => {
       const st = this._hass.states[e].state;
       return `<button class="sp ${e === me ? "me" : ""}" data-sp="${esc(e)}" aria-pressed="${e === me}" ${st === "unavailable" ? "disabled" : ""}>
-        <span>${esc(this._name(e))}${st === "unavailable" ? " (not available)" : ""}</span>${this._group(e).length > 1 ? icon(ICONS.link, 18) : ""}${st === "playing" ? `<div class="bdg on">${BARS}</div>` : ""}</button>`;
+        <span>${esc(this._name(e))}${st === "unavailable" ? " (not available)" : ""}</span>${this._group(e).length > 1 ? icon(ICONS.link, 18) : ""}${st === "playing" ? `<div class="on">${BARS}</div>` : ""}</button>`;
     }).join("")}<button class="sp gr" id="group">${icon(ICONS.link, 20)}<span>Group speakers</span></button></div>` : "";
     const skip = live && (inQueue || at.media_duration);
 
@@ -1130,6 +1130,8 @@ class SonosSelectorCard extends HTMLElement {
           -webkit-tap-highlight-color: transparent; }
         .sp span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .sp svg { flex: none; display: block; }
+        .sp .on { flex: none; width: 18px; }
+        .sp .on .eq { height: 16px; }
         .sp.me { background: var(--secondary-background-color); font-weight: 500; }
         .sp.gr { margin-top: 6px; border-top: 1px solid var(--divider-color); border-radius: 0 0 10px 10px; color: var(--primary-color); }
         .sp:disabled { opacity: .4; cursor: default; }
@@ -1162,20 +1164,19 @@ class SonosSelectorCard extends HTMLElement {
           -webkit-mask-image: radial-gradient(100% 100% at 100% 0, #000 25%, transparent); mask-image: radial-gradient(100% 100% at 100% 0, #000 25%, transparent); }
         .bg img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
         .bg ~ .hd, .bg ~ .l3, .bg ~ .np .tt, .bg ~ .np .cnt { text-shadow: 0 0 3px var(--ha-card-background, var(--card-background-color, #fff)), 0 0 8px var(--ha-card-background, var(--card-background-color, #fff)); }
-        .hd + .l3 { margin-top: -10px; }
-        .l3 { min-height: 1.35em; margin: 0 4px 10px; line-height: 1.35; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .l3.in { margin-left: 48px; }
-        .np { display: grid; grid-template: 123px 40px / 123px minmax(0, 1fr); column-gap: 14px; margin: 0 4px; }
-        .np .art { position: relative; width: 123px; height: 123px; padding: 0; border: none; border-radius: 12px; overflow: hidden; display: flex; align-items: center; justify-content: center; cursor: pointer;
+        .hd + .l3 { margin-top: -8px; }
+        .l3 { min-height: 1.3em; margin: 0 4px 10px; font-size: 1.2em; font-weight: 500; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .np { display: flex; gap: 14px; margin: 0 4px; height: 140px; }
+        .np .art { position: relative; flex: none; width: 140px; height: 140px; padding: 0; border: none; border-radius: 12px; overflow: hidden; display: flex; align-items: center; justify-content: center; cursor: pointer;
           background: var(--secondary-background-color); color: var(--secondary-text-color); }
         .np .art:disabled { cursor: default; }
         .np .art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-        .np .tt { align-self: center; min-width: 0; }
-        .np .l1, .np .l2 { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; overflow-wrap: anywhere; line-height: 1.3; }
-        .np .l1 { -webkit-line-clamp: 3; font-size: 1.1em; font-weight: 500; }
-        .np .l2 { -webkit-line-clamp: 2; margin-top: 2px; font-size: .95em; color: var(--secondary-text-color); }
-        .np .sk, .np .ln { display: flex; align-items: center; }
-        .np .ln { justify-content: flex-end; }
+        .np .tt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+        .np .l1, .np .l2 { flex: none; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; overflow-wrap: anywhere; line-height: 1.25; }
+        .np .l1 { -webkit-line-clamp: 2; margin-top: -3px; font-size: 1.1em; font-weight: 500; }
+        .np .l2 { -webkit-line-clamp: 1; font-size: .95em; color: var(--secondary-text-color); }
+        .np .sk { height: 32px; margin-top: auto; display: flex; align-items: center; }
+        .np .ln { height: 40px; margin-bottom: -6px; display: flex; align-items: center; justify-content: flex-end; }
         .np .cnt { min-width: 48px; height: 40px; font-size: .95em; font-variant-numeric: tabular-nums; text-decoration: underline; text-decoration-color: var(--secondary-text-color); text-underline-offset: 3px; }
         .ctl { display: flex; align-items: center; gap: 6px; margin: 8px 0 14px; padding: 0 4px; }
         .ctl button { border: none; border-radius: 50%; cursor: pointer; flex: none; padding: 0; display: flex; align-items: center; justify-content: center;
@@ -1196,7 +1197,7 @@ class SonosSelectorCard extends HTMLElement {
         .rng::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; margin-top: -7px; border-radius: 50%; border: none; background: var(--primary-color);
           box-shadow: 0 1px 4px rgba(0,0,0,.35); transition: transform .12s; }
         .rng:active::-webkit-slider-thumb { transform: scale(1.25); }
-        .rng.seek { height: 40px; width: 100%; }
+        .rng.seek { height: 32px; width: 100%; }
         .rng.seek::-webkit-slider-runnable-track { height: 4px; background: linear-gradient(to right, ${YELLOW} var(--v), var(--divider-color, #ccc) var(--v)); }
         .rng.seek::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -4px; background: ${YELLOW}; }
         .rng.seek::-moz-range-track { height: 4px; }
@@ -1263,13 +1264,13 @@ class SonosSelectorCard extends HTMLElement {
       <ha-card>
         <div class="top">${moving || !(cover || own) ? "" : `<div class="bg" aria-hidden="true"><img id="bgart" src="${esc(cover || own)}" alt="" decoding="sync"></div>`}
         ${head}${moving ? `<div class="arr"><div class="hint">Drag a button to move it. Drag its corner to change the size. ✕ deletes what is on it.${this._info ? ` ${this._info.shared ? "Everyone shares these buttons." : "These are your own buttons; other users have theirs."}` : ""}</div>
-          ${this.embedded ? "" : `<button class="b" id="undo">Cancel</button><button class="b pri" id="done" ${this._dirty ? "" : "disabled"}>Save</button>`}</div>` : `<div class="l3 ${this.page ? "in" : ""}">${live ? esc(from) : ""}</div><div class="np">
+          ${this.embedded ? "" : `<button class="b" id="undo">Cancel</button><button class="b pri" id="done" ${this._dirty ? "" : "disabled"}>Save</button>`}</div>` : `<div class="l3">${live ? esc(from) : ""}</div><div class="np">
           <button class="art" id="big" ${cover || own ? "" : "disabled"} title="Show large" aria-label="Show the picture large">${icon(radio ? ICONS.radio : ICONS.music, 44)}${cover || own ? `<img id="art" src="${esc(cover || own)}" alt="" decoding="sync">` : ""}</button>
-          <div class="tt">${live ? `<div class="l1">${esc(title)}</div><div class="l2">${esc(artist)}</div>` : ""}</div>
+          <div class="tt">${live ? `<div class="l1">${esc(title)}</div><div class="l2">${esc(artist)}</div>` : ""}
           <div class="sk">${live ? this._seekHtml() : ""}</div>
           <div class="ln">${skip ? `<button class="ib" id="pv" title="Previous track" aria-label="Previous track">${icon(ICONS.prev, 26)}</button>
               ${inQueue ? `<button class="cnt" id="queue" title="Show all tracks" aria-label="Track ${at.queue_position} of ${at.queue_size}, show all">${at.queue_position}/${at.queue_size}</button>` : ""}
-              <button class="ib" id="nx" title="Next track" aria-label="Next track">${icon(ICONS.next, 26)}</button>` : ""}</div>
+              <button class="ib" id="nx" title="Next track" aria-label="Next track">${icon(ICONS.next, 26)}</button>` : ""}</div></div>
         </div>
         <div class="ctl">
           <button class="pp ${playing && !start ? "on" : ""}" id="pp" ${start || pressed ? "disabled" : ""} title="${doing}" aria-label="${doing}">${icon((pressed ? pressed.to === "playing" : playing && !start) ? ICONS.play : ICONS.pause, 48)}</button>
@@ -1315,7 +1316,7 @@ class SonosSelectorCard extends HTMLElement {
   }
   _groupHtml() {
     const d = this._dialog, me = this._player, group = this._group();
-    return `<div class="sec"><div class="hint">Choose which speakers play together with ${esc(this._name(me))}.</div>
+    return `<div class="sec"><div class="hint">Switch on the speakers that should play the same music as ${esc(this._name(me))}. Each speaker keeps its own volume: use the slider below its name to make it louder or quieter than the others.</div>
       ${this._all.map((e) => {
         const off = this._hass.states[e].state === "unavailable", busy = e in d.want, on = busy ? d.want[e] : group.includes(e);
         return `<div class="gs"><label class="tog"><span>${esc(this._name(e))}${off ? " (not available)" : busy ? (on ? " - joining..." : " - leaving...") : ""}</span>
