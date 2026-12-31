@@ -481,32 +481,51 @@ def queue(ip: str) -> list[dict]:
 _covers: dict[str, str] = {}
 
 
-def _small_cover(base: str, uri: str) -> str | None:
+_large_covers: dict[str, str] = {}
+
+
+def _one_cover(base: str, size: int, uri: str) -> str | None:
     if m := re.search(r"spotify:track:(\w+)", unquote(uri)):
         try:
             if url := _spotify_info(f"https://open.spotify.com/track/{m[1]}").get("thumbnail_url"):
-                return url
+                # The same picture in 640 instead of 300 pixels.
+                return url if size <= 300 else url.replace("ab67616d00001e02", "ab67616d0000b273")
         except Exception:  # noqa: BLE001 - ask the speaker
             pass
     if not (img := _fetch(base, f"/getaa?s=1&u={quote(uri, safe='')}")):
         return None
-    img.thumbnail((132, 132))
+    img.thumbnail((size, size))
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=80)
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
-def covers(ip: str, uris: list[str]) -> dict[str, str]:
-    """Small pictures of these tracks: {uri: web address or data url}, without those that have none."""
-    base = f"http://{ip}:1400"
-    missing = [u for u in dict.fromkeys(uris) if u not in _covers]
+def covers(ip: str, uris: list[str], large: bool = False) -> dict[str, str]:
+    """Pictures of these tracks: {uri: web address or data url}, without those that have none."""
+    known, size, limit = (_large_covers, 640, 60) if large else (_covers, 132, 2000)
+    result = {u: known[u] for u in uris if u in known}
+    missing = [u for u in dict.fromkeys(uris) if u not in result]
     with ThreadPoolExecutor(4) as pool:
-        found = dict(zip(missing, pool.map(partial(_small_cover, base), missing)))
-    if len(_covers) > 2000:
-        _covers.clear()
-    result = {u: _covers[u] for u in uris if u in _covers}
-    _covers.update({u: c for u, c in found.items() if c})
-    return result | {u: c for u, c in found.items() if c}
+        found = zip(missing, pool.map(partial(_one_cover, f"http://{ip}:1400", size), missing))
+        new = {u: c for u, c in found if c}
+    if len(known) > limit:
+        known.clear()
+    known.update(new)
+    return result | new
+
+
+def ahead(ip: str, position: int) -> list[dict]:
+    """Large covers of the track at this position (from 1), the next two and the one before."""
+    c = _coordinator(ip)
+    size = c.queue_size
+    if not size:
+        return []
+    uris = []
+    for i in dict.fromkeys((position - 1 + step) % size for step in (0, 1, 2, -1)):
+        if len(page := c.get_queue(start=i, max_items=1)):
+            uris.append(_uri(page[0]))
+    found = covers(ip, [u for u in uris if u], True)
+    return [{"uri": u, "cover": found[u]} for u in dict.fromkeys(uris) if u in found]
 
 
 def jump(ip: str, index: int, uri: str) -> int:

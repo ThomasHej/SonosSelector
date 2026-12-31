@@ -46,6 +46,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ws_active,
         ws_queue,
         ws_covers,
+        ws_ahead,
         ws_jump,
         ws_get,
         ws_save,
@@ -246,6 +247,20 @@ async def ws_queue(hass: HomeAssistant, connection, msg) -> None:
 async def ws_covers(hass: HomeAssistant, connection, msg) -> None:
     """Small covers for the track list."""
     if (result := await _run(hass, connection, msg, capture.covers, msg["uris"])) is not None:
+        connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "sonos_selector/ahead",
+        **_ENTITY,
+        vol.Required("position"): vol.All(int, vol.Range(min=1)),
+    }
+)
+@websocket_api.async_response
+async def ws_ahead(hass: HomeAssistant, connection, msg) -> None:
+    """Covers of the tracks around the current one, so the card has them in time."""
+    if (result := await _run(hass, connection, msg, capture.ahead, msg["position"])) is not None:
         connection.send_result(msg["id"], result)
 
 

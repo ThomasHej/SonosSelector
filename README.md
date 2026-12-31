@@ -55,7 +55,8 @@ your other cards with the same first speaker.
 - After a tap, the button shows a spinner and play/pause is gray until the new music plays.
 - Above the buttons, on a faded large version of the cover:
   - The title, and the room. Tap the room to choose another speaker or to group them.
-  - What is playing: cover with a progress bar, title, artist, and the playlist or station. Tap the cover to see it large.
+  - What is playing: the playlist or station, cover, title and artist. Tap the cover to see it large. The small slider below
+    it follows the track; drag it to move in the track.
     Tap the position in the queue (`3/10`) for the whole list, and tap a track there to play it. The arrows skip back and forward.
     Radio shows the current song when the station sends it, otherwise the program.
   - Play/pause and volume. The icon shows the state: a yellow play icon while playing, a blue pause icon when paused. After a
