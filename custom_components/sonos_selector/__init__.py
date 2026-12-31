@@ -475,6 +475,7 @@ async def _async_load_tokens(hass: HomeAssistant) -> search.Tokens:
 
     tokens = search.Tokens(await store.async_load(), changed)
     search.forget()
+    search.use(tokens)
     return tokens
 
 

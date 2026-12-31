@@ -825,8 +825,8 @@ class SonosSelectorCard extends HTMLElement {
     if (url === c.want) return c.shown;
     c.want = url;
     clearTimeout(c.timer);
-    const none = () => { if (c.want === url && c.shown && this._pic === c) { c.shown = ""; this._redraw(); } };
-    const fail = () => { if (hold) c.timer = setTimeout(none, 3000); else none(); };
+    const none = () => { if (c.want === url && c.shown && !this._rescue() && this._pic === c) { c.shown = ""; this._redraw(); } };
+    const fail = () => { c.bad = url; if (hold && this._rescue()) return; if (hold) c.timer = setTimeout(none, 3000); else none(); };
     if (url) {
       const i = (c.img = new Image());
       i.onload = () => { if (c.want === url && this._pic === c) { c.shown = url; c.id = id; this._redraw(); } };
@@ -834,6 +834,14 @@ class SonosSelectorCard extends HTMLElement {
       i.src = url;
     } else if (hold) fail(); else c.shown = "";
     return c.shown;
+  }
+  // Home Assistant has no cover for this track (always so with YouSee Musik): use what was read in advance.
+  _rescue() {
+    const c = this._pic, id = trackKey(this._state?.attributes.media_content_id), x = this._ahead?.[id];
+    if (!c || c.want !== c.bad || !x?.ready) return false;
+    clearTimeout(c.timer);
+    if (c.shown !== x.url) { Object.assign(c, { shown: x.url, id }); setTimeout(() => this._redraw()); } // may be in the middle of drawing
+    return true;
   }
   // Seconds into the track now. After moving the slider that counts until Home Assistant reports again.
   _position() {
@@ -865,7 +873,7 @@ class SonosSelectorCard extends HTMLElement {
   // The speaker is slow at serving covers, so those around the current track are fetched in advance.
   _readAhead() {
     const s = this._state, a = s?.attributes;
-    if (!a || document.hidden || this._start || !["playing", "paused"].includes(s.state) || a.media_channel || !(a.queue_position > 0) || !(a.queue_size > 1)) return;
+    if (!a || document.hidden || this._start || !["playing", "paused"].includes(s.state) || a.media_channel || !(a.queue_position > 0) || !(a.queue_size > 0)) return;
     if (this._isTile && !this._config.cover) return;
     const key = [this._player, a.media_content_id, a.queue_position, a.queue_size].join("|");
     if (key === this._aheadKey) return;
@@ -882,7 +890,7 @@ class SonosSelectorCard extends HTMLElement {
         const k = trackKey(uri);
         if (old[k]?.url === cover) { this._ahead[k] = old[k]; return; }
         const x = (this._ahead[k] = { url: cover, img: new Image(), ready: false });
-        x.img.onload = () => { x.ready = true; };
+        x.img.onload = () => { x.ready = true; if (k === trackKey(this._state?.attributes.media_content_id)) this._rescue(); };
         x.img.src = cover;
       });
     }, 1500);
@@ -1528,6 +1536,8 @@ class SonosSelectorCard extends HTMLElement {
         button.b.pri { background: var(--primary-color); color: var(--text-primary-color, #fff); border: none; }
         .msg { padding: 16px; color: var(--secondary-text-color); }
         .err { color: var(--error-color); }
+        .df.form { flex: none; flex-direction: column; }
+        .df.form .btns { margin: 0; }
         .df { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--divider-color); }
       </style>
       <ha-card>
@@ -1634,7 +1644,13 @@ class SonosSelectorCard extends HTMLElement {
       ${sub ? `<div class="hint center">${esc(sub)}</div>` : ""}
       <label class="fld"><span class="hint">Name</span><input type="text" id="lbl" value="${esc(f.name)}" autocomplete="off"></label>
       <div>${tog("showname", "Show name on button")}${isList(f.kind, f.id || f.data?.uri) ? tog("shuffle", "Shuffle") + tog("repeat", "Repeat") : ""}${tog("gfx", "Show picture on button")}</div>
-      ${f.error ? `<div class="err">${esc(f.error)}</div>` : ""}
+      </div>`;
+  }
+  // Below the scrolling part, so Save is always in view.
+  _formFoot() {
+    const f = this._dialog.form;
+    if (this._dialog.view !== "form" || f.loading || (!f.edit && !f.data)) return "";
+    return `<div class="df form">${f.error ? `<div class="err">${esc(f.error)}</div>` : ""}
       ${f.saving ? `<div class="bar"></div>` : ""}
       <div class="btns">
         <button class="b pri" id="save" ${f.saving || f.picking || !f.name.trim() ? "disabled" : ""}>${f.saving ? "Saving…" : "Save"}</button>
@@ -1700,7 +1716,7 @@ class SonosSelectorCard extends HTMLElement {
         ${d.view === "search" && this._hass.user?.is_admin ? `<button class="b" id="services" title="Music services" aria-label="Music services">${icon(ICONS.cog, 18)}</button>` : ""}
         <button class="b" id="close" aria-label="Close">✕</button>
       </div>
-      <div class="dl">${d.view === "locked" ? `<div class="sec">Only administrators can change the buttons.</div>` : d.view === "group" ? this._groupHtml() : d.view === "queue" ? this._queueHtml() : d.view === "menu" ? this._menuHtml() : d.view === "form" ? this._formHtml() : d.view === "library" ? this._libraryHtml() : d.view === "search" ? this._searchHtml() : d.view === "slot" ? this._slotHtml() : d.view === "services" ? this._servicesHtml() : this._browseHtml()}</div>
+      <div class="dl">${d.view === "locked" ? `<div class="sec">Only administrators can change the buttons.</div>` : d.view === "group" ? this._groupHtml() : d.view === "queue" ? this._queueHtml() : d.view === "menu" ? this._menuHtml() : d.view === "form" ? this._formHtml() : d.view === "library" ? this._libraryHtml() : d.view === "search" ? this._searchHtml() : d.view === "slot" ? this._slotHtml() : d.view === "services" ? this._servicesHtml() : this._browseHtml()}</div>${this._formFoot()}
     </div></div>`;
   }
 

@@ -12,7 +12,7 @@ import random
 import re
 import threading
 from types import SimpleNamespace
-from urllib.parse import quote, unquote, urljoin
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 from uuid import uuid4
 from xml.etree import ElementTree
 
@@ -20,10 +20,10 @@ import requests
 
 try:
     from .const import PLAYLIST_PREFIX
-    from .search import found
+    from .search import artwork, found
 except ImportError:  # imported as a flat module when testing without HA
     from const import PLAYLIST_PREFIX
-    from search import found
+    from search import artwork, found
 
 SIZE = 300
 HEAD_START = 10  # tracks to shuffle before the music starts; about 30 ms each
@@ -39,7 +39,11 @@ def _fetch(base: str, uri: str | None):
     if not uri:
         return None
     try:
-        r = requests.get(urljoin(base, uri), timeout=20)  # speakers can take seconds per cover
+        url = urljoin(base, uri)
+        parts = urlsplit(url)
+        if parts.path == "/getaa" and (track := parse_qs(parts.query).get("u")):
+            url = artwork(parts.hostname, track[0], 300) or url
+        r = requests.get(url, timeout=20)  # speakers can take seconds per cover
         r.raise_for_status()
         return Image.open(io.BytesIO(r.content)).convert("RGB")
     except Exception:  # noqa: BLE001 - artwork is best effort
@@ -509,6 +513,8 @@ def _one_cover(base: str, size: int, uri: str) -> str | None:
                 return url if size <= 300 else url.replace("ab67616d00001e02", "ab67616d0000b273")
         except Exception:  # noqa: BLE001 - ask the speaker
             pass
+    if url := artwork(urlsplit(base).hostname, uri, 600 if size > 300 else 256):
+        return url
     if not (img := _fetch(base, f"/getaa?s=1&u={quote(uri, safe='')}")):
         return None
     img.thumbnail((size, size))

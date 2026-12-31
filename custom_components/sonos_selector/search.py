@@ -297,6 +297,48 @@ def finish_login(ip: str, login: str, code: str, device: str | None, tokens: Tok
     return True
 
 
+# The logins of this installation, for artwork(); set when the integration starts.
+_in_use = Tokens()
+_artwork: dict[str, str] = {}
+
+
+def use(tokens: Tokens) -> None:
+    global _in_use
+    _in_use = tokens
+    _artwork.clear()
+
+
+def _find(data, key: str) -> str:
+    """The first text with this name, however deep."""
+    if isinstance(data, dict):
+        if text := _text(data.get(key)):
+            return text
+        return next((t for v in data.values() if (t := _find(v, key))), "")
+    return ""
+
+
+def artwork(ip: str, uri: str, size: int) -> str | None:
+    """Web address of a track's cover, for tracks whose cover the speakers can't give (YouSee: always 404)."""
+    head, _, query = uri.partition("?")
+    if not head.startswith("x-sonos-http:") or parse_qs(query).get("sid") != [LOGINS["yousee"][1]]:
+        return None
+    if not _in_use.connected("yousee"):
+        return None
+    item = unquote(head.partition(":")[2]).rsplit(".", 1)[0] if head.endswith((".mp4", ".mp3", ".flac")) else unquote(head.partition(":")[2])
+    if item not in _artwork:
+        try:
+            data = _service(ip, YOUSEE, _in_use).get_media_metadata(item)
+        except Exception as err:  # noqa: BLE001 - then without a picture
+            _LOGGER.debug("No cover for %s: %s", item, type(err).__name__)
+            return None
+        if not (url := _picture(_find(data, "albumArtURI"))):
+            return None
+        if len(_artwork) > 2000:
+            _artwork.clear()
+        _artwork[item] = url
+    return _artwork[item].replace("/256x256", f"/{size}x{size}")
+
+
 # What radio services told about their stations: when to ask again, and the answer.
 _programs: dict[str, tuple[float, dict]] = {}
 ASK_AGAIN = 300  # seconds

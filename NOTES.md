@@ -41,6 +41,7 @@ History: the first version was an integration (speaker grouping card), then a pu
 - A found station is played with `x-sonosapi-stream:<id>?sid=&flags=8224&sn=0`, or `x-sonosapi-radio:` with flags 8296 when its type is `program` (Sonos Radio), plus DIDL with the service's `desc`. `sn=0` works for these services. Spotify results become share links, like everything else from Spotify.
 - YouSee Musik is AppLink too (service 50). Its login page ended with an error although the login was made. Results are queued with `x-sonos-http:<id>.mp4?sid=50&flags=8232&sn=0` (track) or `x-rincon-cpcontainer:<prefix><id>?sid=50&flags=8300&sn=0` (album, playlist) and `SA_RINCON12807_X_#Svc12807-0-Token`; Sonos puts in the real account number itself. The kind `station` in `preview` covers these as well.
 - Connecting from the card (`sonos_selector/login`, administrators only): the codes stay in `setups.pending`, only the page's address is sent to the card. The link is a plain `<a target=_blank>`, so apps open it in a browser. When the window gets focus again the card tries to finish by itself.
+- Speakers answer 404 to `/getaa` for every YouSee track (and so HA has no picture either). `search.artwork` asks YouSee (`getMediaMetadata`, needs the login) and the card falls back on the covers from `ahead` (`_rescue`).
 - What is played from a search belongs to no button (`button: ""`); its title is kept with it to show above the track, as Sonos doesn't know the name.
 - The speaker IP is read from the Sonos device's `configuration_url` in the device registry.
 
