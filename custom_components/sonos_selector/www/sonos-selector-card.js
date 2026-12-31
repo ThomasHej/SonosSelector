@@ -815,7 +815,7 @@ class SonosSelectorCard extends HTMLElement {
   // The last cover stays until the next one is loaded. Between two tracks Home Assistant may have
   // none for a moment; without this the button's picture would flash by.
   _cover(url, hold) {
-    const c = (this._pic = this._pic || { want: "", shown: "" });
+    const c = (this._pic = this._pic || { want: null, shown: "" });
     const id = trackKey(this._state.attributes.media_content_id), next = hold && c.id !== id && this._ahead?.[id];
     if (next?.ready) { // read in advance
       clearTimeout(c.timer);
@@ -893,7 +893,11 @@ class SonosSelectorCard extends HTMLElement {
         x.img.onload = () => { x.ready = true; if (k === trackKey(this._state?.attributes.media_content_id)) this._rescue(); };
         x.img.src = cover;
       });
-    }, 1500);
+      // Asked too early, or the service didn't answer: a few more times while there is no cover.
+      const t = this._aheadTry?.key === key ? this._aheadTry : (this._aheadTry = { key, n: 0 });
+      if (!this._ahead[trackKey(a.media_content_id)] && !this._pic?.shown && t.n++ < 4)
+        this._aheadT = setTimeout(() => { if (key === this._aheadKey) this._aheadKey = null; }, 3000 * t.n);
+    }, this._pic?.shown ? 1500 : 300);
   }
   // Muted elsewhere: whatever is done here to hear something also unmutes.
   _unmute(entities) {
