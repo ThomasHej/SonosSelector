@@ -4,6 +4,7 @@ const ICONS = {
   play: "M8 5v14l11-7z",
   pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
   link: "M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z",
+  list: "M3 5h2v2H3V5zm4 0h14v2H7V5zM3 11h2v2H3v-2zm4 0h14v2H7v-2zM3 17h2v2H3v-2zm4 0h14v2H7v-2z",
   down: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z",
   prev: "M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z",
   back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
@@ -574,7 +575,7 @@ class SonosSelectorCard extends HTMLElement {
       : d.tracks.map((t, i) => `<button class="tr ${i === cur ? "cur" : ""}" data-tr="${i}" ${d.want === null ? "" : "disabled"} ${i === cur ? 'aria-current="true"' : ""}>
         <span class="no">${i + 1}</span><span class="th">${icon(ICONS.music, 20)}${this._thumbs?.[t.uri] ? `<img src="${esc(this._thumbs[t.uri])}" alt="">` : ""}</span>
         <span class="tn"><b>${esc(t.title || "Unknown track")}</b><small>${esc(t.artist)}</small></span>
-        ${d.want === i ? `<i class="sm"></i>` : i === cur ? `<div class="bdg">${this._state.state === "playing" ? BARS : icon(ICONS.pause, 18)}</div>` : ""}</button>`).join("")}`;
+        ${d.want === i ? `<i class="sm"></i>` : i === cur ? `<div class="on">${this._state.state === "playing" ? BARS : icon(ICONS.pause, 18)}</div>` : ""}</button>`).join("")}`;
   }
 
   // Covers are fetched for the rows in view only, a few at a time.
@@ -1102,8 +1103,6 @@ class SonosSelectorCard extends HTMLElement {
         .play .fr::after { animation: glow 2.4s ease-in-out var(--t) infinite; }
         ${barsCss()}
         .now .eq { position: absolute; top: 8px; right: 8px; width: 19px; height: 17px; }
-        .bdg { flex: none; width: 26px; height: 26px; border-radius: 50%; background: ${YELLOW}; color: #000; display: flex; align-items: center; justify-content: center; }
-        .bdg .eq { width: 13px; height: 12px; }
         .slot.small .now .eq { top: 6px; right: 6px; width: 14px; height: 12px; }
         .moving .fr::after, .moving .eq i { animation: none; }
         @keyframes glow { 0%, 100% { opacity: .1; } 50% { opacity: .9; } }
@@ -1130,8 +1129,8 @@ class SonosSelectorCard extends HTMLElement {
           -webkit-tap-highlight-color: transparent; }
         .sp span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .sp svg { flex: none; display: block; }
-        .sp .on { flex: none; width: 18px; }
-        .sp .on .eq { height: 16px; }
+        .sp .on, .tr .on { flex: none; width: 18px; }
+        .on .eq { height: 16px; }
         .sp.me { background: var(--secondary-background-color); font-weight: 500; }
         .sp.gr { margin-top: 6px; border-top: 1px solid var(--divider-color); border-radius: 0 0 10px 10px; color: var(--primary-color); }
         .sp:disabled { opacity: .4; cursor: default; }
@@ -1176,8 +1175,8 @@ class SonosSelectorCard extends HTMLElement {
         .np .l1 { -webkit-line-clamp: 2; margin-top: -3px; font-size: 1.1em; font-weight: 500; }
         .np .l2 { -webkit-line-clamp: 1; font-size: .95em; color: var(--secondary-text-color); }
         .np .sk { height: 32px; margin-top: auto; display: flex; align-items: center; }
-        .np .ln { height: 40px; margin-bottom: -6px; display: flex; align-items: center; justify-content: flex-end; }
-        .np .cnt { min-width: 48px; height: 40px; font-size: .95em; font-variant-numeric: tabular-nums; text-decoration: underline; text-decoration-color: var(--secondary-text-color); text-underline-offset: 3px; }
+        .np .ln { height: 40px; margin-bottom: -6px; display: flex; align-items: center; justify-content: center; }
+        .np .cnt { min-width: 48px; gap: 5px; padding: 0 4px; height: 40px; font-size: .95em; font-variant-numeric: tabular-nums; }
         .ctl { display: flex; align-items: center; gap: 6px; margin: 8px 0 14px; padding: 0 4px; }
         .ctl button { border: none; border-radius: 50%; cursor: pointer; flex: none; padding: 0; display: flex; align-items: center; justify-content: center;
           -webkit-tap-highlight-color: transparent; transition: transform .12s, background .2s; }
@@ -1198,11 +1197,11 @@ class SonosSelectorCard extends HTMLElement {
           box-shadow: 0 1px 4px rgba(0,0,0,.35); transition: transform .12s; }
         .rng:active::-webkit-slider-thumb { transform: scale(1.25); }
         .rng.seek { height: 32px; width: 100%; }
-        .rng.seek::-webkit-slider-runnable-track { height: 4px; background: linear-gradient(to right, ${YELLOW} var(--v), var(--divider-color, #ccc) var(--v)); }
-        .rng.seek::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -4px; background: ${YELLOW}; }
+        .rng.seek::-webkit-slider-runnable-track { height: 4px; background: linear-gradient(to right, var(--primary-text-color) var(--v), var(--divider-color, #ccc) var(--v)); }
+        .rng.seek::-webkit-slider-thumb { width: 8px; height: 8px; margin-top: -2px; background: var(--primary-text-color); box-shadow: none; }
         .rng.seek::-moz-range-track { height: 4px; }
-        .rng.seek::-moz-range-progress { height: 4px; background: ${YELLOW}; }
-        .rng.seek::-moz-range-thumb { width: 12px; height: 12px; background: ${YELLOW}; }
+        .rng.seek::-moz-range-progress { height: 4px; background: var(--primary-text-color); }
+        .rng.seek::-moz-range-thumb { width: 8px; height: 8px; background: var(--primary-text-color); box-shadow: none; }
         .rng::-moz-range-track { height: 6px; border-radius: 3px; background: var(--divider-color, #ccc); }
         .rng::-moz-range-progress { height: 6px; border-radius: 3px; background: var(--primary-color); }
         .rng::-moz-range-thumb { width: 20px; height: 20px; border: none; border-radius: 50%; background: var(--primary-color); box-shadow: 0 1px 4px rgba(0,0,0,.35); }
@@ -1269,7 +1268,7 @@ class SonosSelectorCard extends HTMLElement {
           <div class="tt">${live ? `<div class="l1">${esc(title)}</div><div class="l2">${esc(artist)}</div>` : ""}
           <div class="sk">${live ? this._seekHtml() : ""}</div>
           <div class="ln">${skip ? `<button class="ib" id="pv" title="Previous track" aria-label="Previous track">${icon(ICONS.prev, 26)}</button>
-              ${inQueue ? `<button class="cnt" id="queue" title="Show all tracks" aria-label="Track ${at.queue_position} of ${at.queue_size}, show all">${at.queue_position}/${at.queue_size}</button>` : ""}
+              ${inQueue ? `<button class="cnt" id="queue" title="Show all tracks" aria-label="Track ${at.queue_position} of ${at.queue_size}, show all">${at.queue_position}/${at.queue_size}${icon(ICONS.list, 18)}</button>` : ""}
               <button class="ib" id="nx" title="Next track" aria-label="Next track">${icon(ICONS.next, 26)}</button>` : ""}</div></div>
         </div>
         <div class="ctl">
