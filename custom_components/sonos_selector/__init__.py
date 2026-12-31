@@ -44,6 +44,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ws_remove,
         ws_play,
         ws_active,
+        ws_queue,
+        ws_jump,
         ws_get,
         ws_save,
     ):
@@ -222,6 +224,29 @@ async def ws_play(hass: HomeAssistant, connection, msg) -> None:
             await hass.async_add_executor_job(shuffle_rest)
         except Exception as err:  # noqa: BLE001 - the music already plays
             _LOGGER.warning("Could not shuffle all of %s: %r", msg["preset_id"], err)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "sonos_selector/queue", **_ENTITY})
+@websocket_api.async_response
+async def ws_queue(hass: HomeAssistant, connection, msg) -> None:
+    """List the tracks in the queue."""
+    if (result := await _run(hass, connection, msg, capture.queue)) is not None:
+        connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "sonos_selector/jump",
+        **_ENTITY,
+        vol.Required("index"): vol.All(int, vol.Range(min=0)),
+        vol.Required("uri"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_jump(hass: HomeAssistant, connection, msg) -> None:
+    """Play a track of the queue."""
+    if (result := await _run(hass, connection, msg, capture.jump, msg["index"], msg["uri"])) is not None:
+        connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "sonos_selector/active", vol.Optional("buttons"): str, **_ENTITY})

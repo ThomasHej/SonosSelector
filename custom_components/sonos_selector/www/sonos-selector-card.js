@@ -4,7 +4,9 @@ const ICONS = {
   play: "M8 5v14l11-7z",
   pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
   link: "M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z",
-  close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
+  down: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z",
+  prev: "M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z",
+  mute: "M16.5 12A4.5 4.5 0 0 0 14 8v2.2l2.45 2.45c.03-.2.05-.42.05-.65zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73L19.73 21 21 19.73 4.27 3zM12 4L9.91 6.09 12 8.18V4z",
   back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
   plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
   folder: "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z",
@@ -208,9 +210,10 @@ class SonosSelectorCard extends HTMLElement {
     if (playing !== this._playingKey) { this._playingKey = playing; this._refreshActive(); }
     this._checkStart();
     this._checkPress();
+    this._checkQueue();
     // hass changes on every state update in the house; only redraw when our speakers changed.
     const now = this._all.map((e) => hass.states[e]);
-    if (!this._drag && !this._pressing && (!this._dialog || this._dialog.view === "group") && !(this._shown?.length === now.length && now.every((s, i) => s === this._shown[i]))) this._render();
+    if (!this._drag && !this._pressing && (!this._dialog || this._liveDialog) && !(this._shown?.length === now.length && now.every((s, i) => s === this._shown[i]))) this._render();
   }
 
   get _key() { return this._config.entity; }
@@ -228,13 +231,14 @@ class SonosSelectorCard extends HTMLElement {
   get _all() { return [...new Set([...this._speakers, ...this._group()])].filter((e) => this._hass.states[e]); }
   _name(e) { return this._hass.states[e]?.attributes.friendly_name || e.replace("media_player.", ""); }
   _choosePlayer(e) {
-    if (e === this._player) return;
+    if (e === this._player) { this._menu = false; this._render(); return; }
     this._chosen = e;
     try { localStorage.setItem("sonos-selector-player:" + this._config.entity, e); } catch (_) {}
     window.dispatchEvent(new CustomEvent("sonos-selector-player", { detail: { key: this._key, player: e, from: this } }));
     this._switched();
   }
   _switched() {
+    this._menu = false;
     this._endStart();
     this._endPress();
     this._active = this._err = null;
@@ -411,6 +415,7 @@ class SonosSelectorCard extends HTMLElement {
     this._endStart();
     this._endPress();
     this._err = null;
+    this._unmute(this._group());
     const s = (this._start = { slot, from: this._source, moved: false, answered: false });
     this._checkStart();
     this._render();
@@ -456,6 +461,7 @@ class SonosSelectorCard extends HTMLElement {
     const to = this._state?.state === "playing" ? "paused" : "playing";
     this._endPress();
     const w = (this._pressed = { to, timer: setTimeout(done, 15000) }), self = this;
+    this._unmute(this._group());
     function done() { if (self._pressed === w) { self._endPress(); self._redraw(); } }
     this._render();
     Promise.resolve(this._hass.callService("media_player", to === "playing" ? "media_play" : "media_pause", { entity_id: this._player })).catch(done);
@@ -463,7 +469,7 @@ class SonosSelectorCard extends HTMLElement {
   _checkPress() { const w = this._pressed; if (w && (this._state?.state === "playing") === (w.to === "playing")) { this._endPress(); this._redraw(); } }
   _endPress() { clearTimeout(this._pressed?.timer); this._pressed = null; }
   // Draws now, or with the next update when the user is in the middle of something.
-  _redraw() { if ((this._dialog && this._dialog.view !== "group") || this._drag || this._pressing) this._shown = null; else this._render(); }
+  _redraw() { if ((this._dialog && !this._liveDialog) || this._drag || this._pressing) this._shown = null; else this._render(); }
   async _refreshActive() {
     const n = (this._activeN = (this._activeN || 0) + 1);
     let r = null;
@@ -502,6 +508,85 @@ class SonosSelectorCard extends HTMLElement {
     if (this._dialog === d && d.view === "menu") this._render();
   }
   _closeDialog() { this._dialog = null; this._render(); }
+  // These show what plays now, so they are redrawn while open.
+  get _liveDialog() { return ["group", "cover", "queue"].includes(this._dialog?.view); }
+
+  // ---- the tracks in the queue ----
+  async _openQueue() {
+    this._dialog = { view: "queue", tracks: null, want: null };
+    this._render();
+    await this._loadQueue();
+    this.shadowRoot.querySelector(".tr.cur")?.scrollIntoView({ block: "center" });
+  }
+  async _loadQueue() {
+    const d = this._dialog, n = (d.n = (d.n || 0) + 1);
+    d.size = this._state?.attributes.queue_size;
+    let tracks = null, err = null;
+    try { tracks = await this._ws("queue"); } catch (e) { err = e.message || String(e); }
+    if (this._dialog !== d || n !== d.n) return;
+    if (tracks) d.tracks = tracks;
+    if (err) d.error = err;
+    this._redraw();
+  }
+  // Reads the list again when it no longer fits what the speaker says.
+  _checkQueue() {
+    const d = this._dialog, a = this._state?.attributes;
+    if (d?.view !== "queue" || !d.tracks || !a?.queue_size) return;
+    const t = d.tracks[a.queue_position - 1], other = !!a.media_title && t?.title !== a.media_title;
+    if (a.queue_size === d.size && !(other && d.seen !== a.media_title)) return;
+    d.seen = a.media_title;
+    this._loadQueue();
+  }
+  async _jump(i) {
+    const d = this._dialog, player = this._player;
+    d.want = i; d.error = null;
+    this._render();
+    try {
+      this._unmute(this._group());
+      const at = await this._ws("jump", { index: i, uri: d.tracks[i].uri });
+      if (at !== i) await this._loadQueue(); // it had moved
+      d.want = at;
+      for (let k = 0; k < 50 && this._dialog === d && !(this._state?.state === "playing" && this._state.attributes.queue_position === at + 1); k++) await new Promise((ok) => setTimeout(ok, 200));
+    } catch (e) { d.error = e.message || String(e); if (this._dialog === d) this._loadQueue(); }
+    if (this._dialog !== d || player !== this._player) return;
+    d.want = null;
+    this._redraw();
+  }
+  _queueHtml() {
+    const d = this._dialog, cur = (this._state.attributes.queue_position || 0) - 1;
+    return `${d.error ? `<div class="msg err">${esc(d.error)}</div>` : ""}${!d.tracks ? (d.error ? "" : `<div class="sec"><div class="bar"></div></div>`)
+      : !d.tracks.length ? `<div class="msg">The queue is empty.</div>`
+      : d.tracks.map((t, i) => `<button class="tr ${i === cur ? "cur" : ""}" data-tr="${i}" ${d.want === null ? "" : "disabled"} ${i === cur ? 'aria-current="true"' : ""}>
+        <span class="no">${d.want === i ? `<i class="sm"></i>` : i === cur ? icon(this._state.state === "playing" ? ICONS.play : ICONS.pause, 20) : i + 1}</span>
+        <span class="tn"><b>${esc(t.title || "Unknown track")}</b><small>${esc(t.artist)}</small></span></button>`).join("")}`;
+  }
+
+  // What plays, as shown on the card.
+  _track() {
+    const s = this._state, at = s.attributes, live = ["playing", "paused"].includes(s.state), start = this._start, active = this._activeButton();
+    const radio = !!at.media_channel, title = /^ZPSTR_/.test(at.media_title || "") ? "" : at.media_title || station(at.media_channel);
+    // DR sends "/ Artist - Title"; Home Assistant splits it but keeps the slash.
+    const artist = (at.media_artist || "").replace(/^\s*\/\s*/, "");
+    const from = radio ? (station(at.media_channel) === title ? "" : station(at.media_channel))
+      : active?.p.title || (at.media_playlist || "").replace(/^HA: (.*?)( \(\d+\))?$/, "$1");
+    const cover = live && at.entity_picture ? (at.entity_picture.startsWith("/") ? this._hass.hassUrl(at.entity_picture) : at.entity_picture) : "";
+    // Without a picture of its own (radio, often), use the one on the button.
+    const own = live ? (start ? this._p(start.slot) : active?.p)?.img : null;
+    return { live, radio, title, artist, from, cover, own };
+  }
+  // A CSS animation moves the bar, so nothing needs redrawing.
+  _progressHtml() {
+    const s = this._state, at = s.attributes, total = at.media_duration, playing = s.state === "playing";
+    if (!(total > 0) || at.media_position == null || at.media_channel || this._start) return "";
+    const since = playing ? (Date.now() - new Date(at.media_position_updated_at || Date.now()).getTime()) / 1000 : 0;
+    const now = clamp(at.media_position + since, 0, total);
+    return `<div class="pg" aria-hidden="true"><i style="${playing ? `animation: pg ${total}s linear ${-now}s both` : `transform: scaleX(${now / total})`}"></i></div>`;
+  }
+  // Muted elsewhere: whatever is done here to hear something also unmutes.
+  _unmute(entities) {
+    entities.filter((e) => this._hass.states[e]?.attributes.is_volume_muted).forEach((e) =>
+      Promise.resolve(this._hass.callService("media_player", "volume_mute", { entity_id: e, is_volume_muted: false })).catch(() => {}));
+  }
   _setView(view) {
     const d = this._dialog;
     d.view = view; d.form = null;
@@ -775,33 +860,29 @@ class SonosSelectorCard extends HTMLElement {
           padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
           font-family: var(--ha-font-family-body, Roboto, Noto, sans-serif);
           --ha-card-background: var(--primary-background-color, #fafafa); --ha-card-border-width: 0; --ha-card-box-shadow: none; }
-        .w { margin: 0 auto; max-width: max(320px, calc(100vh - 240px)); max-width: max(320px, calc(100dvh - 240px)); }
-        .h { display: flex; align-items: center; height: 52px; padding-left: 16px; }
-        .h div { flex: 1; min-width: 0; font-size: 1.25em; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        button { flex: none; width: 52px; height: 52px; border: none; border-radius: 50%; background: none; color: inherit; cursor: pointer; display: flex; align-items: center; justify-content: center; }
-        button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -4px; }
+        .w { margin: 0 auto; max-width: max(320px, calc(100vh - 226px)); max-width: max(320px, calc(100dvh - 226px)); }
       </style>
-      <div class="w" role="dialog" aria-modal="true" aria-label="${esc(name)}"><div class="h"><div>${esc(name)}</div><button aria-label="Close" title="Close">${icon(ICONS.close, 28)}</button></div></div>`;
+      <div class="w" role="dialog" aria-modal="true" aria-label="${esc(name)}"></div>`;
     const card = document.createElement("sonos-selector-card"), { button: _, title: __, ...config } = this._config;
+    card.page = { title: name, back: () => this._closePage() };
     card.setConfig(config);
     card.hass = this._hass;
     root.shadowRoot.querySelector(".w").appendChild(card);
     const enter = () => history.pushState({ sonosSelector: true }, "");
     // The phone's back button closes what is on top: a dialog, moving buttons, or the player.
     const onPop = () => {
-      if (card._dialog) { card._closeDialog(); enter(); }
+      if (card._menu) { card._menu = false; card._render(); enter(); }
+      else if (card._dialog) { card._closeDialog(); enter(); }
       else if (card._arranging) { card._endArrange(false); enter(); }
       else this._closePage(false);
     };
-    const onKey = (e) => { if (e.key === "Escape" && !card._dialog && !card._arranging) this._closePage(); };
+    const onKey = (e) => { if (e.key === "Escape" && !card._menu && !card._dialog && !card._arranging) this._closePage(); };
     window.addEventListener("popstate", onPop);
     window.addEventListener("keydown", onKey, true); // before a dialog closes itself on the same key
     this._page = { card, root, off: () => { window.removeEventListener("popstate", onPop); window.removeEventListener("keydown", onKey, true); } };
     document.body.appendChild(root); // outside the dashboard, which may clip or cover it
     enter();
-    const x = root.shadowRoot.querySelector("button");
-    x.onclick = () => this._closePage();
-    x.focus({ preventScroll: true });
+    card.shadowRoot.getElementById("leave")?.focus({ preventScroll: true });
   }
   _closePage(back = true) {
     const p = this._page;
@@ -829,31 +910,41 @@ class SonosSelectorCard extends HTMLElement {
         ${this._face(p, b)}${active?.id === b.id ? `<div class="fr"></div><div class="now" title="${playing ? "Playing" : "Paused"}">${playing ? "<div class=\"eq\"><i></i><i></i><i></i></div>" : icon(ICONS.pause, 24)}</div>` : ""}${moving && p ? `<button class="rm" title="Delete" aria-label="Delete ${esc(name)}">✕</button>` : ""}${moving ? `<div class="rz">${icon(ICONS.resize, 18)}</div>` : ""}
       </div>`;
     }).join("");
-    const radio = !!at.media_channel, title = /^ZPSTR_/.test(at.media_title || "") ? "" : at.media_title || station(at.media_channel);
-    // DR sends "/ Artist - Title"; Home Assistant splits it but keeps the slash.
-    const line2 = [(at.media_artist || "").replace(/^\s*\/\s*/, ""), radio && station(at.media_channel) !== title ? station(at.media_channel) : ""].filter(Boolean).join(" · ");
-    const cover = live && at.entity_picture ? (at.entity_picture.startsWith("/") ? this._hass.hassUrl(at.entity_picture) : at.entity_picture) : "";
-    // Without a picture of its own (radio, often), use the one on the button.
-    const own = live ? (start ? this._p(start.slot) : active?.p)?.img : null;
+    const { radio, title, artist, from, cover, own } = this._track();
 
     const doing = start ? "Starting" : pressed ? "Please wait" : playing ? "Pause" : "Play";
     const speakers = this._speakers, me = this._player, group = this._group();
-    const tabs = !moving && speakers.length > 1 ? `<div class="sps">${speakers.map((e) => {
+    const many = speakers.length > 1, heading = this.page?.title ?? this._config.title;
+    const head = this.embedded || !(heading || this.page || many) ? "" : `<div class="hd">
+      ${this.page && !moving ? `<button class="ib" id="leave" title="Back" aria-label="Back">${icon(ICONS.back, 26)}</button>` : ""}<div class="title">${esc(heading)}</div>
+      ${many && !moving ? `<button class="room" id="room" aria-haspopup="true" aria-expanded="${!!this._menu}" title="Choose speaker"><span>${esc(this._name(me))}</span>${group.length > 1 ? `<small>+${group.length - 1}</small>` : ""}${icon(ICONS.down, 24)}</button>` : ""}</div>`;
+    const menu = many && !moving ? `${this._menu ? `<div class="mb" id="mb"></div>` : ""}<div class="sps" ${this._menu ? "" : "hidden"}>${speakers.map((e) => {
       const st = this._hass.states[e].state;
-      return `<button class="sp ${e === me ? "me" : ""}" data-sp="${esc(e)}" aria-pressed="${e === me}" ${st === "unavailable" ? "disabled" : ""} title="${esc(this._name(e))}${st === "unavailable" ? " (not available)" : ""}">
-        ${st === "playing" ? `<i class="on">${icon(ICONS.play, 16)}</i>` : ""}<span>${esc(this._name(e))}</span>${this._group(e).length > 1 ? icon(ICONS.link, 16) : ""}</button>`;
-    }).join("")}<button class="sp gr ${group.length > 1 ? "me" : ""}" id="group" title="Group speakers" aria-label="Group speakers">${icon(ICONS.link, 22)}</button></div>` : "";
+      return `<button class="sp ${e === me ? "me" : ""}" data-sp="${esc(e)}" aria-pressed="${e === me}" ${st === "unavailable" ? "disabled" : ""}>
+        <span>${esc(this._name(e))}${st === "unavailable" ? " (not available)" : ""}</span>${this._group(e).length > 1 ? icon(ICONS.link, 18) : ""}${st === "playing" ? `<i class="on">${icon(ICONS.play, 16)}</i>` : ""}</button>`;
+    }).join("")}<button class="sp gr" id="group">${icon(ICONS.link, 20)}<span>Group speakers</span></button></div>` : "";
+    const skip = live && (inQueue || at.media_duration);
 
     // Rebuilding the DOM loses focus and scroll position; put them back afterwards.
     const root = this.shadowRoot, act = root.activeElement;
-    const focus = act && (act.id ? "#" + act.id : act.dataset.i ? `.slot[data-i="${act.dataset.i}"]` : ["sp", "vol", "join"].filter((k) => act.dataset[k]).map((k) => `${act.closest(".dlg") ? ".dlg " : ""}[data-${k}="${act.dataset[k]}"]`)[0] || null);
+    const focus = act && (act.id ? "#" + act.id : act.dataset.i ? `.slot[data-i="${act.dataset.i}"]` : ["sp", "vol", "join", "tr"].filter((k) => act.dataset[k]).map((k) => `${act.closest(".dlg") ? ".dlg " : ""}[data-${k}="${act.dataset[k]}"]`)[0] || null);
     const sel = act?.id === "lbl" ? [act.selectionStart, act.selectionEnd] : null;
     const scroll = root.querySelector(".dl")?.scrollTop;
     this._shown = this._all.map((e) => this._hass.states[e]);
     root.innerHTML = `
       <style>
-        ha-card { padding: 12px; }
-        .title { font-size: 1.1em; font-weight: 500; margin: 0 4px 10px; }
+        ha-card { padding: 12px; position: relative; }
+        .hd { display: flex; align-items: center; gap: 4px; min-height: 40px; margin: -2px 0 8px; }
+        .title { flex: 1; min-width: 0; padding: 0 4px; font-size: 1.2em; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .room, .ib, .cnt { flex: none; border: none; background: none; color: var(--primary-text-color); font: inherit; padding: 0; cursor: pointer; display: flex; align-items: center; justify-content: center; border-radius: 20px;
+          -webkit-tap-highlight-color: transparent; }
+        .ib { width: 40px; height: 40px; }
+        .room { max-width: 60%; height: 40px; padding: 0 4px 0 10px; gap: 4px; }
+        .room span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .room svg { flex: none; }
+        .room[aria-expanded=true] svg { transform: rotate(180deg); }
+        .room small { color: var(--primary-color); font-weight: 500; }
+        .room:focus-visible, .ib:focus-visible, .cnt:focus-visible, .np .art:focus-visible, .tr:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
         .grid { position: relative; width: 100%; aspect-ratio: 1; }
         .grid .slot { position: absolute; }
         .slot { position: relative; border-radius: 16px; overflow: hidden; cursor: pointer; user-select: none;
@@ -912,17 +1003,36 @@ class SonosSelectorCard extends HTMLElement {
         .slot.wait::after { content: ""; position: absolute; inset: 0; margin: auto; width: 44px; height: 44px; border-radius: 50%; box-sizing: border-box;
           border: 4px solid rgba(255,255,255,.35); border-top-color: #fff; background: rgba(0,0,0,.35); animation: spin .8s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
-        .sps { display: flex; gap: 6px; margin: 0 4px 12px; }
-        .sp { flex: 1 1 0; min-width: 0; height: 40px; padding: 0 10px; display: flex; align-items: center; justify-content: center; gap: 5px; border-radius: 20px; cursor: pointer;
-          border: 2px solid transparent; background: var(--secondary-background-color); color: var(--primary-text-color); font: inherit; font-size: .9em; -webkit-tap-highlight-color: transparent; }
-        .sp span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .mb { position: fixed; inset: 0; z-index: 4; }
+        .sps { position: absolute; z-index: 5; top: 52px; right: 12px; width: min(300px, calc(100% - 24px)); box-sizing: border-box; padding: 6px; border-radius: 14px; background: var(--card-background-color, #fff);
+          border: 1px solid var(--divider-color); box-shadow: 0 8px 28px rgba(0,0,0,.35); }
+        .sps[hidden] { display: none; }
+        .sp { width: 100%; min-height: 48px; padding: 0 12px; display: flex; align-items: center; gap: 10px; border: none; border-radius: 10px; background: none; color: var(--primary-text-color); font: inherit; text-align: left; cursor: pointer;
+          -webkit-tap-highlight-color: transparent; }
+        .sp span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .sp svg { flex: none; display: block; }
         .sp i { flex: none; width: 16px; height: 16px; border-radius: 50%; background: ${YELLOW}; color: #000; }
-        .sp.me { border-color: var(--primary-color); font-weight: 500; }
-        .sp.gr { flex: none; width: 48px; padding: 0; }
-        .sp.gr.me { color: var(--primary-color); }
+        .sp.me { background: var(--secondary-background-color); font-weight: 500; }
+        .sp.gr { margin-top: 6px; border-top: 1px solid var(--divider-color); border-radius: 0 0 10px 10px; color: var(--primary-color); }
         .sp:disabled { opacity: .4; cursor: default; }
-        .sp:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+        .sp:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+        .tr { width: 100%; min-height: 52px; padding: 4px 16px 4px 8px; display: flex; align-items: center; gap: 8px; border: none; background: none; color: var(--primary-text-color); font: inherit; text-align: left; cursor: pointer; }
+        .tr:hover { background: var(--secondary-background-color); }
+        .tr:disabled { cursor: default; }
+        .tr .no { flex: none; width: 40px; display: flex; justify-content: center; font-size: .85em; font-variant-numeric: tabular-nums; color: var(--secondary-text-color); }
+        .tr .tn { flex: 1; min-width: 0; }
+        .tr b, .tr small { display: block; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .tr small { color: var(--secondary-text-color); }
+        .tr.cur { box-shadow: inset 4px 0 ${YELLOW}; background: var(--secondary-background-color); }
+        .tr.cur b { font-weight: 500; }
+        .tr.cur .no { color: var(--primary-text-color); }
+        .sm { width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%; border: 3px solid var(--divider-color); border-top-color: var(--primary-color); animation: spin .8s linear infinite; }
+        .ov.big { flex-direction: column; gap: 14px; padding: 16px; box-sizing: border-box; background: rgba(0,0,0,.88); color: #fff; text-align: center; cursor: pointer; }
+        .big .pi { position: relative; width: min(100%, calc(100vh - 150px)); aspect-ratio: 1; border-radius: 12px; overflow: hidden; display: flex; align-items: center; justify-content: center; background: #333; }
+        .big .pi img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #111; }
+        .big .cap { max-width: 100%; line-height: 1.4; }
+        .big .cap b { font-size: 1.15em; font-weight: 500; }
+        .big .cap div { opacity: .75; }
         .gs .vol { margin-left: 0; }
         .tog input:disabled { opacity: .5; cursor: default; }
         .top { position: relative; isolation: isolate; }
@@ -930,17 +1040,23 @@ class SonosSelectorCard extends HTMLElement {
         .bg { position: absolute; z-index: -1; inset: -12px -12px -48px; overflow: hidden; pointer-events: none; opacity: .6; border-radius: var(--ha-card-border-radius, 12px);
           -webkit-mask-image: radial-gradient(100% 100% at 100% 0, #000 25%, transparent); mask-image: radial-gradient(100% 100% at 100% 0, #000 25%, transparent); }
         .bg img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-        .bg ~ .np .tt, .bg ~ .np .cnt { text-shadow: 0 0 3px var(--ha-card-background, var(--card-background-color, #fff)), 0 0 8px var(--ha-card-background, var(--card-background-color, #fff)); }
-        .bg ~ .np .cnt { color: var(--primary-text-color); }
-        .np { display: flex; align-items: center; gap: 12px; margin: 0 4px; height: 52px; }
-        .np .art { position: relative; flex: none; width: 52px; height: 52px; border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center;
+        .bg ~ .hd, .bg ~ .np .tt { text-shadow: 0 0 3px var(--ha-card-background, var(--card-background-color, #fff)), 0 0 8px var(--ha-card-background, var(--card-background-color, #fff)); }
+        .np { display: flex; align-items: center; gap: 12px; margin: 0 4px; height: 88px; }
+        .np .art { position: relative; flex: none; width: 88px; height: 88px; padding: 0; border: none; border-radius: 10px; overflow: hidden; display: flex; align-items: center; justify-content: center; cursor: pointer;
           background: var(--secondary-background-color); color: var(--secondary-text-color); }
+        .np .art:disabled { cursor: default; }
         .np .art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-        .np .tt { flex: 1; min-width: 0; }
-        .np .tt div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .np .tt .l2 { font-size: .85em; }
-        .np .tt .l2, .np .cnt { color: var(--secondary-text-color); }
-        .np .cnt { flex: none; font-size: .85em; font-variant-numeric: tabular-nums; }
+        .pg { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; background: rgba(0,0,0,.55); }
+        .pg i { display: block; height: 100%; background: ${YELLOW}; transform-origin: left; }
+        @keyframes pg { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+        .np .tt { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; }
+        .np .l1, .np .l2, .np .l3 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; }
+        .np .l1 { font-weight: 500; }
+        .np .l2, .np .l3 { font-size: .85em; color: var(--secondary-text-color); }
+        .np .l2:empty { display: none; }
+        .np .ln { display: flex; align-items: center; min-height: 40px; }
+        .np .l3 { flex: 1; min-width: 0; }
+        .np .cnt { min-width: 44px; height: 40px; font-size: .9em; font-variant-numeric: tabular-nums; text-decoration: underline; text-decoration-color: var(--secondary-text-color); text-underline-offset: 3px; }
         .ctl { display: flex; align-items: center; gap: 6px; margin: 8px 0 14px; padding: 0 4px; }
         .ctl button { border: none; border-radius: 50%; cursor: pointer; flex: none; padding: 0; display: flex; align-items: center; justify-content: center;
           -webkit-tap-highlight-color: transparent; transition: transform .12s, background .2s; }
@@ -1020,20 +1136,20 @@ class SonosSelectorCard extends HTMLElement {
       </style>
       <ha-card>
         <div class="top">${moving || !(cover || own) ? "" : `<div class="bg" aria-hidden="true">${own ? `<img src="${esc(own)}" alt="" decoding="sync">` : ""}${cover ? `<img id="bgart" src="${esc(cover)}" alt="" decoding="sync">` : ""}</div>`}
-        ${this._config.title && !this.embedded ? `<div class="title">${esc(this._config.title)}</div>` : ""}
-        ${tabs}${moving ? `<div class="arr"><div class="hint">Drag a button to move it. Drag its corner to change the size. ✕ deletes what is on it.${this._info ? ` ${this._info.shared ? "Everyone shares these buttons." : "These are your own buttons; other users have theirs."}` : ""}</div>
+        ${head}${moving ? `<div class="arr"><div class="hint">Drag a button to move it. Drag its corner to change the size. ✕ deletes what is on it.${this._info ? ` ${this._info.shared ? "Everyone shares these buttons." : "These are your own buttons; other users have theirs."}` : ""}</div>
           ${this.embedded ? "" : `<button class="b" id="undo">Cancel</button><button class="b pri" id="done" ${this._dirty ? "" : "disabled"}>Save</button>`}</div>` : `<div class="np">
-          <div class="art">${icon(radio ? ICONS.radio : ICONS.music, 26)}${own ? `<img src="${esc(own)}" alt="">` : ""}${cover ? `<img id="art" src="${esc(cover)}" alt="">` : ""}</div>
-          <div class="tt">${live ? `<div class="l1">${esc(title)}</div><div class="l2">${esc(line2)}</div>` : ""}</div>
-          ${live && inQueue ? `<div class="cnt" title="Track ${at.queue_position} of ${at.queue_size}">${at.queue_position}/${at.queue_size}</div>` : ""}
+          <button class="art" id="big" ${cover || own ? "" : "disabled"} title="Show large" aria-label="Show the picture large">${icon(radio ? ICONS.radio : ICONS.music, 34)}${own ? `<img src="${esc(own)}" alt="">` : ""}${cover ? `<img id="art" src="${esc(cover)}" alt="">` : ""}${live ? this._progressHtml() : ""}</button>
+          <div class="tt">${live ? `<div class="l1">${esc(title)}</div><div class="l2">${esc(artist)}</div>` : ""}
+            <div class="ln"><div class="l3">${live ? esc(from) : ""}</div>${skip ? `<button class="ib" id="pv" title="Previous track" aria-label="Previous track">${icon(ICONS.prev, 26)}</button>
+              ${inQueue ? `<button class="cnt" id="queue" title="Show all tracks" aria-label="Track ${at.queue_position} of ${at.queue_size}, show all">${at.queue_position}/${at.queue_size}</button>` : ""}
+              <button class="ib" id="nx" title="Next track" aria-label="Next track">${icon(ICONS.next, 26)}</button>` : ""}</div></div>
         </div>
         <div class="ctl">
           <button class="pp ${playing && !start ? "on" : ""}" id="pp" ${start || pressed ? "disabled" : ""} title="${doing}" aria-label="${doing}">${icon((pressed ? pressed.to === "playing" : playing && !start) ? ICONS.play : ICONS.pause, 48)}</button>
-          <button class="nx" id="nx" title="Next track" aria-label="Next track" ${live && (inQueue || at.media_duration) ? "" : "disabled"}>${icon(ICONS.next, 28)}</button>
-          <div class="vol">${icon(ICONS.vol, 20)}${this._volHtml(me)}</div>
+          <div class="vol" ${at.is_volume_muted ? 'title="Muted"' : ""}>${icon(at.is_volume_muted ? ICONS.mute : ICONS.vol, 20)}${this._volHtml(me)}</div>
         </div>`}</div>
         <div class="grid ${moving ? "moving" : ""} ${playing ? "play" : ""}" style="--t:-${Date.now() % 12000}ms">${btns}</div>
-        ${this._err ? `<div class="msg err">${esc(this._err)}</div>` : ""}
+        ${this._err ? `<div class="msg err">${esc(this._err)}</div>` : ""}${menu}
       </ha-card>
       ${this._dialog ? this._dialogHtml() : ""}`;
     this._bind();
@@ -1050,6 +1166,7 @@ class SonosSelectorCard extends HTMLElement {
   async _setVolume(e, value) {
     const all = (this._vols = this._vols || {}), v = (all[e] = all[e] || {});
     v.value = value;
+    if (!v.unmuted) { v.unmuted = true; this._unmute([e]); }
     // Show the chosen value until Home Assistant has caught up; it still reports older ones.
     const settle = () => { if (this._drag || v.busy) { v.timer = setTimeout(settle, 500); return; } delete all[e]; this._redraw(); };
     clearTimeout(v.timer);
@@ -1165,8 +1282,13 @@ class SonosSelectorCard extends HTMLElement {
       </div>`).join("") || `<div class="msg">Nothing here.</div>`;
   }
   _dialogHtml() {
+    if (this._dialog.view === "cover") {
+      const t = this._track();
+      return `<div class="ov big" id="ov" role="dialog" aria-modal="true" aria-label="${esc(t.title)}, close" tabindex="0"><div class="pi">${icon(ICONS.music, 80)}${t.own ? `<img src="${esc(t.own)}" alt="">` : ""}${t.cover ? `<img id="bigart" src="${esc(t.cover)}" alt="">` : ""}</div>
+        <div class="cap"><b>${esc(t.title)}</b><div>${esc(t.artist)}</div></div></div>`;
+    }
     const d = this._dialog, p = this._p(d.slot), f = d.form;
-    const title = d.view === "group" ? "Group speakers" : d.view === "browse" ? d.stack[d.stack.length - 1]?.title || "More sources"
+    const title = d.view === "group" ? "Group speakers" : d.view === "queue" ? `${this._track().from || "Queue"}${d.tracks ? ` (${d.tracks.length})` : ""}` : d.view === "browse" ? d.stack[d.stack.length - 1]?.title || "More sources"
       : d.view === "library" ? "Select from Library"
       : d.view === "form" ? (f.edit ? "Edit Options" : f.pick ? "Select from Library" : { playlist: "Capture Playlist", track: "Capture Track", radio: "Capture Radio", input: "Capture Input" }[f.kind])
       : p ? p.title : "Empty button";
@@ -1177,7 +1299,7 @@ class SonosSelectorCard extends HTMLElement {
         <div class="t">${esc(title)}</div>
         <button class="b" id="close" aria-label="Close">✕</button>
       </div>
-      <div class="dl">${d.view === "locked" ? `<div class="sec">Only administrators can change the buttons.</div>` : d.view === "group" ? this._groupHtml() : d.view === "menu" ? this._menuHtml() : d.view === "form" ? this._formHtml() : d.view === "library" ? this._libraryHtml() : this._browseHtml()}</div>
+      <div class="dl">${d.view === "locked" ? `<div class="sec">Only administrators can change the buttons.</div>` : d.view === "group" ? this._groupHtml() : d.view === "queue" ? this._queueHtml() : d.view === "menu" ? this._menuHtml() : d.view === "form" ? this._formHtml() : d.view === "library" ? this._libraryHtml() : this._browseHtml()}</div>
     </div></div>`;
   }
 
@@ -1248,7 +1370,9 @@ class SonosSelectorCard extends HTMLElement {
   _bind() {
     const r = this.shadowRoot;
     const art = r.getElementById("art");
-    if (art) art.onerror = () => art.remove(); // the icon is behind it
+    if (art) art.onerror = () => { const b = art.parentElement; art.remove(); if (!b.querySelector("img")) b.disabled = true; }; // the icon is behind it
+    const bigart = r.getElementById("bigart");
+    if (bigart) bigart.onerror = () => bigart.remove();
     const bg = r.getElementById("bgart");
     if (bg) bg.onerror = () => bg.remove();
     if (this._arranging) { this._bindArrange(); return; }
@@ -1275,8 +1399,16 @@ class SonosSelectorCard extends HTMLElement {
       el.addEventListener("contextmenu", (e) => { e.preventDefault(); end(); if (!this._dialog) this._openDialog(i); });
     });
     r.getElementById("pp").addEventListener("click", () => this._press());
-    r.getElementById("nx").addEventListener("click", () =>
-      this._hass.callService("media_player", "media_next_track", { entity_id: this._player }));
+    const click = (id, fn) => { const el = r.getElementById(id); if (el) el.onclick = fn; };
+    click("nx", () => this._hass.callService("media_player", "media_next_track", { entity_id: this._player }));
+    click("pv", () => this._hass.callService("media_player", "media_previous_track", { entity_id: this._player }));
+    click("queue", () => this._openQueue());
+    click("big", () => { this._dialog = { view: "cover" }; this._render(); r.getElementById("ov").focus({ preventScroll: true }); });
+    click("leave", () => this.page.back());
+    click("room", () => { this._menu = !this._menu; this._render(); });
+    click("mb", () => { this._menu = false; this._render(); });
+    r.querySelector("ha-card").onkeydown = (e) => { if (e.key === "Escape" && this._menu) { this._menu = false; this._render(); } };
+    r.querySelectorAll("[data-tr]").forEach((el) => (el.onclick = () => this._jump(+el.dataset.tr)));
     r.querySelectorAll("[data-sp]").forEach((el) => (el.onclick = () => this._choosePlayer(el.dataset.sp)));
     r.querySelectorAll("input[data-vol]").forEach((v) => {
     v.addEventListener("pointerdown", () => (this._drag = true));
@@ -1292,13 +1424,14 @@ class SonosSelectorCard extends HTMLElement {
     });
     });
     const group = r.getElementById("group");
-    if (group) group.onclick = () => { this._dialog = { view: "group", want: {} }; this._render(); };
+    if (group) group.onclick = () => { this._menu = false; this._dialog = { view: "group", want: {} }; this._render(); };
     r.querySelectorAll("[data-join]").forEach((el) => (el.onchange = () => this._setGrouped(el.dataset.join, el.checked)));
 
     if (!this._dialog) return;
     const d = this._dialog;
     const on = (id, fn, ev = "onclick") => { const el = r.getElementById(id); if (el) el[ev] = fn; };
     on("close", () => this._closeDialog());
+    if (d.view === "cover") on("ov", () => this._closeDialog()); // nothing to lose here
     // Clicking outside does nothing on purpose: it is too easy to lose what you were editing.
     on("ov", (e) => { if (e.key === "Escape") this._closeDialog(); }, "onkeydown");
     // menu
@@ -1364,7 +1497,7 @@ class SonosSelectorCardEditor extends HTMLElement {
       this._form = document.createElement("ha-form");
       this._form.computeLabel = (s) => ({ entity: "Sonos player", others: "More speakers (optional)", title: "Title (optional)",
         button: "Show as button", icon: "Icon", cover: "Show the cover while music plays" }[s.name]);
-      this._form.computeHelper = (s) => ({ others: "Shown as tabs at the top. They use the same buttons, and can be grouped.",
+      this._form.computeHelper = (s) => ({ others: "Choose between them in the list at the top. They use the same buttons, and can be grouped.",
         button: "A small button that opens the player on the whole screen. Hold it to play or pause." }[s.name]);
       this._form.addEventListener("value-changed", (e) => {
         const config = { ...e.detail.value };

@@ -466,6 +466,30 @@ def play(ip: str, kind: str, ref: str, meta: str, shuffle: bool, repeat: bool):
     return uris, partial(_shuffle_rest, c, token, size) if more else None
 
 
+def queue(ip: str) -> list[dict]:
+    """The tracks in the queue."""
+    c = _coordinator(ip)
+    with _locks[c.uid]:  # not while tracks are being moved
+        return [
+            {"title": t.title or "", "artist": getattr(t, "creator", "") or "", "uri": _uri(t)}
+            for t in _queue(c)
+        ]
+
+
+def jump(ip: str, index: int, uri: str) -> int:
+    """Play this track of the queue. Returns where it is: it may have moved since the list was read."""
+    c = _coordinator(ip)
+    with _locks[c.uid]:
+        page = c.get_queue(start=index, max_items=1)
+        if not len(page) or _uri(page[0]) != uri:
+            uris = [_uri(t) for t in _queue(c)]
+            if uri not in uris:
+                raise ValueError("That track is no longer in the queue.")
+            index = uris.index(uri)
+        c.play_from_queue(index)
+    return index
+
+
 # Last seen queue per speaker: (update id, size, fingerprint).
 _queues: dict[str, tuple[int, int, str]] = {}
 

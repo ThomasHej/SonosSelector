@@ -16,7 +16,7 @@ title: Living room   # optional
 ```
 
 **As a button:** switch on *Show as button* in the card editor (`button: true`) for a small square button with icon, title and
-state, for example in a grid card. **Tap** opens the player on the whole screen, with an **X** to close it (the phone's back
+state, for example in a grid card. **Tap** opens the player on the whole screen, with an arrow at the top left to go back (the phone's back
 button works too). **Hold** plays or pauses. Choose the icon, or show the cover while music plays. It uses the same buttons as
 your other cards with the same first speaker.
 
@@ -48,12 +48,17 @@ your other cards with the same first speaker.
 - The button whose music is playing has a glowing yellow frame and moving bars in the corner. When paused, the frame stays
   with a pause icon, because play continues the same music. It goes away when the queue or station is changed
   elsewhere, for example in the Sonos app (checked every 10 seconds while playing).
-- **Several speakers:** edit the card and pick them under *More speakers*. They get tabs at the top, and all use the buttons of
-  the first speaker. Tap a tab to choose which one the card controls; every device remembers its own choice. The button with
-  the link icon groups speakers and has a volume slider for each.
+- **Several speakers:** edit the card and pick them under *More speakers*. They all use the buttons of the first
+  speaker. Tap the room name at the top right to choose which one the card controls; every device remembers its own choice.
+  *Group speakers* in the same list makes them play together and has a volume slider for each.
 - After a tap, the button shows a spinner and play/pause is gray until the new music plays.
-- Above the buttons, on a faded large version of the cover: cover, title and artist of what is playing, the position in the queue (`3/10`), play/pause, next track
-  and volume. The play/pause icon shows the state: a yellow play icon while playing, a blue pause icon when paused. After a press it is gray until the speaker has done it. Radio shows the current song when the station sends it, otherwise the program.
+- Above the buttons, on a faded large version of the cover:
+  - The title, and the room. Tap the room to choose another speaker or to group them.
+  - What is playing: cover with a progress bar, title, artist, and the playlist or station. Tap the cover to see it large.
+    Tap the position in the queue (`3/10`) for the whole list, and tap a track there to play it. The arrows skip back and forward.
+    Radio shows the current song when the station sends it, otherwise the program.
+  - Play/pause and volume. The icon shows the state: a yellow play icon while playing, a blue pause icon when paused. After a
+    press it is gray until the speaker has done it. If a speaker was muted elsewhere, using any of these unmutes it.
 
 Shuffle queues the tracks in a new random order on every tap, so the position counts 1/10, 2/10, ...
 If you turn on shuffle in the Sonos app instead, Sonos reports positions in the original order, so the number jumps.
