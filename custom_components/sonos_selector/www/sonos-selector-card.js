@@ -45,7 +45,7 @@ const kindOf = (p) => p.kind || (p.own ? "playlist" : null);
 // Home Assistant may add the program: "DR P4 • Natradio".
 const station = (channel) => (channel || "").split(" • ")[0];
 // The same track may have other parameters in the queue than in what plays.
-const trackKey = (uri) => { let s = uri || ""; try { s = decodeURIComponent(s); } catch (_) {} return /spotify:track:\w+/.exec(s)?.[0] || s; };
+const trackKey = (uri) => { let s = uri || ""; try { s = decodeURIComponent(s); } catch (_) {} return /spotify:track:\w+|^x-sonos-http:[^?]+/.exec(s)?.[0] || s; };
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const isList = (kind, id) => ["playlist", "container"].includes(kind) || (kind === "link" && !/\/(track|episode)\//.test(id || ""));
 // Spotify link for an id such as spotify:playlist:x or x-rincon-cpcontainer:...spotify%3aplaylist%3ax
@@ -589,9 +589,10 @@ class SonosSelectorCard extends HTMLElement {
       return `<div class="gh"><b>${name}</b>${some.length < all.length ? `<button class="more" data-f="${k}">Show all</button>` : ""}</div>${some.map(row).join("")}`;
     }).join("");
     const how = "Settings → Devices & services → Sonos Selector → Configure", admin = this._hass.user?.is_admin;
-    const spotify = r.spotify === "off" ? `Only radio stations are searched. ${admin ? "Connect" : "An administrator can connect"} Spotify under ${how} to find playlists, tracks and albums too.`
-      : r.spotify === "expired" ? `The Spotify login no longer works. ${admin ? "Connect" : "An administrator can connect"} it again under ${how}.` : "";
-    return `${bar}${groups || `<div class="msg">Nothing found.</div>`}${spotify ? `<div class="msg">${esc(spotify)}</div>` : ""}${r.failed.length ? `<div class="msg">No answer from ${esc(r.failed.join(", "))}.</div>` : ""}`;
+    const logins = Object.entries(r.logins || {}), gone = logins.filter(([, x]) => x === "expired").map(([n]) => n);
+    const hint = gone.length ? `The login for ${gone.join(" and ")} no longer works. ${admin ? "Connect" : "An administrator can connect"} it again under ${how}.`
+      : logins.length && logins.every(([, x]) => x === "off") ? `Only radio stations are searched. ${admin ? "Connect" : "An administrator can connect"} ${logins.map(([n]) => n).join(" or ")} under ${how} to find playlists, tracks and albums too.` : "";
+    return `${bar}${groups || `<div class="msg">Nothing found.</div>`}${hint ? `<div class="msg">${esc(hint)}</div>` : ""}${r.failed.length ? `<div class="msg">No answer from ${esc(r.failed.join(", "))}.</div>` : ""}`;
   }
   _bindFound() {
     const r = this.shadowRoot, s = this._search;
@@ -615,7 +616,7 @@ class SonosSelectorCard extends HTMLElement {
     this._dialog = null;
     this._play({ ...it, shuffle: false, repeat: false }, ""); // in its own order and once, as in the Sonos app
   }
-  _saveFound(it, from) { this._openCapture(it.kind === "radio" ? "station" : "link", it.id, from); }
+  _saveFound(it, from) { this._openCapture(it.kind === "link" ? "link" : "station", it.id, from); }
   _chooseSlot(it) {
     this._dialog = this._canEdit ? { view: "slot", slot: null, item: it } : { view: "locked" };
     this._render();
@@ -743,7 +744,7 @@ class SonosSelectorCard extends HTMLElement {
       return { ...this._pics(live, radio, start, active), live, radio, from: song && show && show !== ch ? `${ch} • ${show}` : ch, title: song ? title : show || ch, artist: song ? artist : text || artist, text: song ? text : "" };
     }
     const from = radio ? (station(at.media_channel) === title ? "" : station(at.media_channel))
-      : active?.p.title || (this._active?.id && isList("link", this._active.id) && this._active.title) || (at.media_playlist || "").replace(/^HA: (.*?)( \(\d+\))?$/, "$1");
+      : active?.p.title || (this._active?.id && (isList("link", this._active.id) || this._active.id.startsWith("x-rincon-cpcontainer:")) && this._active.title) || (at.media_playlist || "").replace(/^HA: (.*?)( \(\d+\))?$/, "$1");
     return { ...this._pics(live, radio, start, active), live, radio, title, artist, from, text: "" };
   }
   _pics(live, radio, start, active) {

@@ -300,16 +300,16 @@ def preview(ip: str, kind: str, name_hint: str, ref: str = "", report=_silent) -
             "arts": arts,
             "image": build_image(c.ip_address, arts, report, 0.3),
         }
-    if kind == "station":
-        if not (station := found(ref)):
-            raise ValueError("Please search for that station again.")
+    if kind == "station":  # or anything else from a search, except Spotify links
+        if not (it := found(ref)):
+            raise ValueError("Please search for that again.")
         return {
-            "kind": "radio",
-            "title": station["title"],
-            "sub": station["by"],
-            "uri": station["id"],
-            "meta": station["meta"],
-            "image": build_image(c.ip_address, [station["thumb"]], report, 0.3),
+            "kind": it["kind"],
+            "title": it["title"],
+            "sub": {"radio": it["by"], "track": it["sub"]}.get(it["kind"]) or f"{it['by']} {it['type']}",
+            "uri": it["id"],
+            "meta": it["meta"],
+            "image": build_image(c.ip_address, [it["thumb"]], report, 0.3),
         }
     if kind == "link":
         link = spotify_link(ref)

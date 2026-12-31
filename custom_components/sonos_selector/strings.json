@@ -17,7 +17,9 @@
         "menu_options": {
           "settings": "Who has which buttons",
           "spotify": "Connect Spotify for searching",
-          "spotify_off": "Disconnect Spotify"
+          "yousee": "Connect YouSee Musik for searching",
+          "spotify_off": "Disconnect Spotify",
+          "yousee_off": "Disconnect YouSee Musik"
         }
       },
       "settings": {
@@ -41,16 +43,24 @@
       },
       "spotify_off": {
         "title": "Disconnect Spotify?",
-        "description": "The login is deleted from Home Assistant. Searching then only finds radio stations. Your buttons keep working."
+        "description": "The login is deleted from Home Assistant, and Spotify is no longer searched. Your buttons keep working."
+      },
+      "yousee": {
+        "title": "Connect YouSee Musik",
+        "description": "1. [Open YouSee's page]({url}) and log in there.\n2. Come back here and press *Submit*, **also if YouSee's page shows an error at the end** (\"Der skete en fejl!\"). The login usually works anyway.\n\nYouSee Musik must also be added in the Sonos app, because that is what plays the music. Everyone who uses the card then searches with this YouSee account. The login is kept in Home Assistant."
+      },
+      "yousee_off": {
+        "title": "Disconnect YouSee Musik?",
+        "description": "The login is deleted from Home Assistant, and YouSee Musik is no longer searched. Your buttons keep working."
       }
     },
     "abort": {
       "not_loaded": "Sonos Selector isn't running. Restart Home Assistant and try again.",
       "unknown_user": "Can't tell which user you are. Log in and try again.",
-      "spotify_failed": "Couldn't connect Spotify. Start again, and check that a Sonos speaker is on."
+      "login_failed": "Couldn't connect {service}. Start again, and check that a Sonos speaker is on."
     },
     "error": {
-      "not_yet": "Spotify hasn't confirmed yet. Agree on Spotify's page first, then press Submit."
+      "not_yet": "Not confirmed yet. Finish on the service's page first, then press Submit."
     }
   },
   "selector": {

@@ -1,7 +1,7 @@
 """Search the music services through Sonos, as the Sonos app does (blocking, run in an executor).
 
 Every service has a search of its own that Sonos players and apps use. Radio services answer
-anybody; Spotify needs a login, which is asked for in the integration's Configure dialog.
+anybody; the others need a login, which is asked for in the integration's Configure dialog.
 """
 
 from __future__ import annotations
@@ -19,7 +19,10 @@ _LOGGER = logging.getLogger(__name__)
 
 SPOTIFY = "Spotify"
 RADIO = ("DR LYD", "Sonos Radio", "TuneIn")  # the first one wins when several have the same station
-SPOTIFY_TYPES = {"playlists": "playlist", "tracks": "track", "albums": "album"}
+YOUSEE = "YouSee Musik"
+# Services that need a login: name and Sonos' number for it, by the name of the step in Configure.
+LOGINS = {"spotify": (SPOTIFY, "9"), "yousee": (YOUSEE, "50")}
+TYPES = {"playlists": "playlist", "tracks": "track", "albums": "album"}
 COUNT = 20
 PATIENCE = 8  # seconds; a service that is slower is left out
 
@@ -40,6 +43,12 @@ class Tokens:
 
     def has_token(self, music_service_id, household_id) -> bool:
         return f"{music_service_id}#{household_id}" in self.data
+
+    def connected(self, login: str) -> bool:
+        return any(k.startswith(LOGINS[login][1] + "#") for k in self.data)
+
+    def disconnect(self, login: str) -> None:
+        self.replace({k: v for k, v in self.data.items() if not k.startswith(LOGINS[login][1] + "#")})
 
     def replace(self, data: dict) -> None:
         self.data = dict(data)
@@ -79,12 +88,12 @@ def _service(ip: str, name: str, tokens: Tokens):
         return service
 
 
-def _metadata(item_id: str, title: str, desc: str) -> str:
+def _metadata(item_id: str, title: str, desc: str, prefix: str = "10092020", kind: str = "item.audioItem.audioBroadcast") -> str:
     return (
         '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"'
         ' xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">'
-        f'<item id="10092020{quote(item_id, safe="")}" parentID="-1" restricted="true"><dc:title>{escape(title)}</dc:title>'
-        "<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>"
+        f'<item id="{prefix}{quote(item_id, safe="")}" parentID="-1" restricted="true"><dc:title>{escape(title)}</dc:title>'
+        f"<upnp:class>object.{kind}</upnp:class>"
         f'<desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">{escape(desc)}</desc></item></DIDL-Lite>'
     )
 
@@ -129,7 +138,7 @@ def _station(service, item) -> dict | None:
 
 def _spotify(service, item) -> dict | None:
     parts = _text(item.metadata.get("id")).split(":")
-    if len(parts) < 3 or parts[-2] not in SPOTIFY_TYPES.values() or not (title := _text(item.metadata.get("title"))):
+    if len(parts) < 3 or parts[-2] not in TYPES.values() or not (title := _text(item.metadata.get("title"))):
         return None
     track = _details(item, "track_metadata")
     return {
@@ -144,10 +153,43 @@ def _spotify(service, item) -> dict | None:
     }
 
 
+_QUEUED = {  # how Sonos wants what goes in the queue: id prefix and class
+    "track": ("10032020", "item.audioItem.musicTrack"),
+    "album": ("1004206c", "container.album.musicAlbum"),
+    "playlist": ("1006206c", "container.playlistContainer"),
+}
+
+
+def _yousee(service, item) -> dict | None:
+    item_id, title, what = (_text(item.metadata.get(k)) for k in ("id", "title", "item_type"))
+    track = _details(item, "track_metadata")
+    if not item_id or not title or what not in _QUEUED or str(track.get("can_play", True)).lower() == "false":
+        return None
+    prefix, upnp = _QUEUED[what]
+    quoted = quote(item_id, safe="")
+    if what == "track":
+        ending = {"audio/mpeg": "mp3", "audio/flac": "flac"}.get(_text(item.metadata.get("mime_type")), "mp4")
+        uri = f"x-sonos-http:{quoted}.{ending}?sid={service.service_id}&flags=8232&sn=0"
+    else:
+        uri = f"x-rincon-cpcontainer:{prefix}{quoted}?sid={service.service_id}&flags=8300&sn=0"
+    # Sonos finds the account itself: the one added in its app.
+    desc = f"SA_RINCON{service.service_type}_X_#Svc{service.service_type}-0-Token"
+    return {
+        "type": what,
+        "kind": "track" if what == "track" else "container",
+        "id": uri,
+        "meta": _metadata(item_id, title, desc, prefix, upnp),
+        "title": title,
+        "sub": _text(track.get("artist")) or _text(item.metadata.get("artist")),
+        "by": service.service_name,
+        "thumb": _picture(track.get("album_art_uri"), item.metadata.get("album_art_uri")),
+    }
+
+
 def _ask(ip: str, name: str, category: str, text: str, tokens: Tokens) -> list[dict]:
     from soco.exceptions import MusicServiceException
 
-    make = _spotify if name == SPOTIFY else _station
+    make = {SPOTIFY: _spotify, YOUSEE: _yousee}.get(name, _station)
 
     def ask() -> list[dict]:
         service = _service(ip, name, tokens)
@@ -156,7 +198,7 @@ def _ask(ip: str, name: str, category: str, text: str, tokens: Tokens) -> list[d
     try:
         return ask()
     except MusicServiceException:
-        if name != SPOTIFY:
+        if name in RADIO:
             raise
     # Another search may have renewed the login meanwhile. Start over with that one, in turn.
     with _renewing:
@@ -172,9 +214,9 @@ def _rank(text: str, title: str) -> int:
 def search(ip: str, text: str, tokens: Tokens) -> dict:
     """Search all services at once.
 
-    Gives the results in the order to show them, which services failed, and whether Spotify is
-    on, off (not connected) or expired (connect it again). A service that fails or is slow
-    doesn't hold back the others.
+    Gives the results in the order to show them, which services failed, and for each that needs a
+    login whether it is on, off (not connected) or expired (connect it again). A service that
+    fails or is slow doesn't hold back the others.
     """
     import soco
     from soco.exceptions import MusicServiceAuthException
@@ -183,32 +225,33 @@ def search(ip: str, text: str, tokens: Tokens) -> dict:
     text = text.strip()
     known = MusicService.get_all_music_services_names()  # depends on the country
     speaker = soco.SoCo(ip)
-    connected = SPOTIFY in known and tokens.has_token(
-        MusicService.get_data_for_name(SPOTIFY)["Id"], speaker.household_id
-    )
+    logins = {
+        name: "on" if tokens.has_token(MusicService.get_data_for_name(name)["Id"], speaker.household_id) else "off"
+        for name, _ in LOGINS.values()
+        if name in known
+    }
     todo = [(name, "stations") for name in RADIO if name in known]
-    if connected:
-        todo += [(SPOTIFY, category) for category in SPOTIFY_TYPES]
+    todo += [(name, category) for name, state in logins.items() if state == "on" for category in TYPES]
     pool = ThreadPoolExecutor(max(1, len(todo)))
     jobs = [pool.submit(_ask, ip, name, category, text, tokens) for name, category in todo]
     wait(jobs, PATIENCE)
     pool.shutdown(wait=False, cancel_futures=True)
 
-    items: list[dict] = []
+    places: list[tuple[int, dict]] = []
     failed: list[str] = []
-    spotify = "on" if connected else "off"
     for (name, category), job in zip(todo, jobs):
         if not job.done() or job.cancelled() or job.exception():
             _LOGGER.debug("Searching %s in %s failed: %r", category, name, job.exception() if job.done() and not job.cancelled() else "slow")
             if job.done() and not job.cancelled() and isinstance(job.exception(), MusicServiceAuthException):
-                spotify = "expired"
+                logins[name] = "expired"
             else:
                 failed.append(name)
         else:
-            items += job.result()
+            places += enumerate(job.result())
 
     names: set[str] = set()
     stations = []
+    items = [x for _, x in places]
     for x in items:
         if x["type"] == "station" and x["title"].lower() not in names:
             names.add(x["title"].lower())
@@ -216,9 +259,10 @@ def search(ip: str, text: str, tokens: Tokens) -> dict:
     stations.sort(key=lambda x: _rank(text, x["title"]))  # stable: otherwise as the services had it
     if len(_found) > 500:
         _found.clear()
-    items = [x for x in items if x["type"] != "station"] + stations
+    # The best of every service first, then the second best...
+    items = [x for _, x in sorted(places, key=lambda p: p[0]) if x["type"] != "station"] + stations
     _found.update({x["id"]: x for x in items})
-    return {"items": items, "failed": list(dict.fromkeys(failed)), "spotify": spotify}
+    return {"items": items, "failed": list(dict.fromkeys(failed)), "logins": logins}
 
 
 def found(ref: str) -> dict | None:
@@ -226,20 +270,20 @@ def found(ref: str) -> dict | None:
     return _found.get(ref)
 
 
-def begin_login(ip: str) -> tuple[str, str, str | None]:
-    """Start connecting Spotify: (page to open, and two codes for finish_login)."""
-    service = _connect(ip, SPOTIFY, Tokens())  # without the old login, if any
+def begin_login(ip: str, login: str) -> tuple[str, str, str | None]:
+    """Start connecting a service: (page to open, and two codes for finish_login)."""
+    service = _connect(ip, LOGINS[login][0], Tokens())  # without the old login, if any
     url = service.begin_authentication()
     return url, service.link_code, service.link_device_id
 
 
-def finish_login(ip: str, code: str, device: str | None, tokens: Tokens) -> bool:
-    """Fetch the login once the user has agreed on Spotify's page. False: not yet."""
+def finish_login(ip: str, login: str, code: str, device: str | None, tokens: Tokens) -> bool:
+    """Fetch the login once the user has agreed on the service's page. False: not yet."""
     from soco.exceptions import MusicServiceException
 
     fresh = Tokens()
     try:
-        _connect(ip, SPOTIFY, fresh).complete_authentication(code, device)
+        _connect(ip, LOGINS[login][0], fresh).complete_authentication(code, device)
     except MusicServiceException as err:
         if "NOT_LINKED" in str(err).upper():
             return False

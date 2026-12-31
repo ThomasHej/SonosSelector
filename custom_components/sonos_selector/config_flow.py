@@ -1,4 +1,4 @@
-"""Set up the integration, choose who shares the buttons and may change them, and connect Spotify."""
+"""Set up the integration, choose who shares the buttons and may change them, and connect music services."""
 
 from __future__ import annotations
 
@@ -52,21 +52,29 @@ class SonosSelectorOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         if (setups := self.hass.data.get(DOMAIN)) is None:
             return self.async_abort(reason="not_loaded")
-        steps = ["settings", "spotify", "spotify_off"] if setups.tokens.data else ["settings", "spotify"]
-        return self.async_show_menu(step_id="init", menu_options=steps)
+        # YouSee only exists in Denmark.
+        offered = [x for x in search.LOGINS if x != "yousee" or self.hass.config.country in (None, "DK")]
+        steps = [*offered, *(f"{x}_off" for x in search.LOGINS if setups.tokens.connected(x))]
+        return self.async_show_menu(step_id="init", menu_options=["settings", *steps])
 
-    def _begin_login(self, ips: list[str]) -> tuple:
+    def _begin_login(self, login: str, ips: list[str]) -> tuple:
         """Through the first speaker that answers."""
         error = ValueError("No Sonos speaker found.")
         for ip in ips:
             try:
-                return ip, *search.begin_login(ip)
+                return ip, *search.begin_login(ip, login)
             except Exception as err:  # noqa: BLE001 - try the next one
                 error = err
         raise error
 
     async def async_step_spotify(self, user_input=None):
-        """Let the user agree on Spotify's own page, then fetch the login."""
+        return await self._connect("spotify", user_input)
+
+    async def async_step_yousee(self, user_input=None):
+        return await self._connect("yousee", user_input)
+
+    async def _connect(self, login: str, user_input):
+        """Let the user agree on the service's own page, then fetch the login."""
         from . import _speaker_ip
 
         if (setups := self.hass.data.get(DOMAIN)) is None:
@@ -79,30 +87,36 @@ class SonosSelectorOptionsFlow(config_entries.OptionsFlow):
                     state = self.hass.states.get(entry.entity_id)
                     if entry.platform == "sonos" and entry.domain == "media_player" and state and state.state != "unavailable":
                         ips.append(_speaker_ip(self.hass, entry.entity_id))
-                self._login = await self.hass.async_add_executor_job(self._begin_login, ips)
+                self._login = await self.hass.async_add_executor_job(self._begin_login, login, ips)
             elif user_input is not None:
                 ip, _, code, device = self._login
-                if await self.hass.async_add_executor_job(search.finish_login, ip, code, device, setups.tokens):
+                if await self.hass.async_add_executor_job(search.finish_login, ip, login, code, device, setups.tokens):
                     return self.async_create_entry(data={})
                 errors["base"] = "not_yet"
         except Exception as err:  # noqa: BLE001 - tell the user, details are in the log
-            _LOGGER.warning("Connecting Spotify failed: %s", type(err).__name__)
-            return self.async_abort(reason="spotify_failed")
+            _LOGGER.warning("Connecting %s failed: %s", search.LOGINS[login][0], type(err).__name__)
+            return self.async_abort(reason="login_failed", description_placeholders={"service": search.LOGINS[login][0]})
         return self.async_show_form(
-            step_id="spotify",
+            step_id=login,
             data_schema=vol.Schema({}),
             errors=errors,
             description_placeholders={"url": self._login[1]},
         )
 
     async def async_step_spotify_off(self, user_input=None):
+        return await self._disconnect("spotify", user_input)
+
+    async def async_step_yousee_off(self, user_input=None):
+        return await self._disconnect("yousee", user_input)
+
+    async def _disconnect(self, login: str, user_input):
         """Forget the login."""
         if (setups := self.hass.data.get(DOMAIN)) is None:
             return self.async_abort(reason="not_loaded")
         if user_input is not None:
-            setups.tokens.replace({})
+            setups.tokens.disconnect(login)
             return self.async_create_entry(data={})
-        return self.async_show_form(step_id="spotify_off", data_schema=vol.Schema({}))
+        return self.async_show_form(step_id=f"{login}_off", data_schema=vol.Schema({}))
 
     async def async_step_settings(self, user_input=None):
         if (setups := self.hass.data.get(DOMAIN)) is None:
