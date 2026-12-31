@@ -814,6 +814,13 @@ class SonosSelectorCard extends HTMLElement {
         .sp:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
         .gs .vol { margin-left: 0; }
         .tog input:disabled { opacity: .5; cursor: default; }
+        .top { position: relative; isolation: isolate; }
+        /* The picture of what plays, fading from the top right corner to the left and down behind the buttons. */
+        .bg { position: absolute; z-index: -1; inset: -12px -12px -48px; overflow: hidden; pointer-events: none; opacity: .6; border-radius: var(--ha-card-border-radius, 12px);
+          -webkit-mask-image: radial-gradient(100% 100% at 100% 0, #000 25%, transparent); mask-image: radial-gradient(100% 100% at 100% 0, #000 25%, transparent); }
+        .bg img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .bg ~ .np .tt, .bg ~ .np .cnt { text-shadow: 0 0 3px var(--ha-card-background, var(--card-background-color, #fff)), 0 0 8px var(--ha-card-background, var(--card-background-color, #fff)); }
+        .bg ~ .np .cnt { color: var(--primary-text-color); }
         .np { display: flex; align-items: center; gap: 12px; margin: 0 4px; height: 52px; }
         .np .art { position: relative; flex: none; width: 52px; height: 52px; border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center;
           background: var(--secondary-background-color); color: var(--secondary-text-color); }
@@ -901,6 +908,7 @@ class SonosSelectorCard extends HTMLElement {
         .df { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--divider-color); }
       </style>
       <ha-card>
+        <div class="top">${moving || !(cover || own) ? "" : `<div class="bg" aria-hidden="true">${own ? `<img src="${esc(own)}" alt="" decoding="sync">` : ""}${cover ? `<img id="bgart" src="${esc(cover)}" alt="" decoding="sync">` : ""}</div>`}
         ${this._config.title && !this.embedded ? `<div class="title">${esc(this._config.title)}</div>` : ""}
         ${tabs}${moving ? `<div class="arr"><div class="hint">Drag a button to move it. Drag its corner to change the size. ✕ deletes what is on it.${this._info ? ` ${this._info.shared ? "Everyone shares these buttons." : "These are your own buttons; other users have theirs."}` : ""}</div>
           ${this.embedded ? "" : `<button class="b" id="undo">Cancel</button><button class="b pri" id="done" ${this._dirty ? "" : "disabled"}>Save</button>`}</div>` : `<div class="np">
@@ -912,7 +920,7 @@ class SonosSelectorCard extends HTMLElement {
           <button class="pp ${playing && !start ? "on" : ""}" id="pp" ${start || pressed ? "disabled" : ""} title="${doing}" aria-label="${doing}">${icon((pressed ? pressed.to === "playing" : playing && !start) ? ICONS.play : ICONS.pause, 48)}</button>
           <button class="nx" id="nx" title="Next track" aria-label="Next track" ${live && (inQueue || at.media_duration) ? "" : "disabled"}>${icon(ICONS.next, 28)}</button>
           <div class="vol">${icon(ICONS.vol, 20)}${this._volHtml(me)}</div>
-        </div>`}
+        </div>`}</div>
         <div class="grid ${moving ? "moving" : ""} ${playing ? "play" : ""}" style="--t:-${Date.now() % 12000}ms">${btns}</div>
         ${this._err ? `<div class="msg err">${esc(this._err)}</div>` : ""}
       </ha-card>
@@ -1112,6 +1120,8 @@ class SonosSelectorCard extends HTMLElement {
     const r = this.shadowRoot;
     const art = r.getElementById("art");
     if (art) art.onerror = () => art.remove(); // the icon is behind it
+    const bg = r.getElementById("bgart");
+    if (bg) bg.onerror = () => bg.remove();
     if (this._arranging) { this._bindArrange(); return; }
     r.querySelectorAll(".grid .slot").forEach((el) => {
       const i = el.dataset.i;
