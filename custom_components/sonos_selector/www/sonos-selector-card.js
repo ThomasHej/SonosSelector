@@ -976,7 +976,7 @@ class SonosSelectorCard extends HTMLElement {
     const root = document.createElement("div"), name = this._config.title || "Music";
     root.attachShadow({ mode: "open" }).innerHTML = `
       <style>
-        :host { position: fixed; inset: 0; z-index: 7; overflow: auto; overscroll-behavior: contain; background: var(--primary-background-color, #fafafa); color: var(--primary-text-color);
+        :host { position: fixed; inset: 0; z-index: 7; overflow: hidden auto; touch-action: pan-y; overscroll-behavior: contain; background: var(--primary-background-color, #fafafa); color: var(--primary-text-color);
           padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
           font-family: var(--ha-font-family-body, Roboto, Noto, sans-serif);
           --ha-card-background: var(--primary-background-color, #fafafa); --ha-card-border-width: 0; --ha-card-box-shadow: none; }
@@ -988,6 +988,7 @@ class SonosSelectorCard extends HTMLElement {
     card.setConfig(config);
     card.hass = this._hass;
     root.shadowRoot.querySelector(".w").appendChild(card);
+    this._swipeAway(root, card);
     const enter = () => history.pushState({ sonosSelector: true }, "");
     // The phone's back button closes what is on top: a dialog, moving buttons, or the player.
     const onPop = () => {
@@ -1003,6 +1004,52 @@ class SonosSelectorCard extends HTMLElement {
     document.body.appendChild(root); // outside the dashboard, which may clip or cover it
     enter();
     card.shadowRoot.getElementById("leave")?.focus({ preventScroll: true });
+  }
+  // Slide the player sideways off the screen to close it.
+  _swipeAway(root, card) {
+    root.addEventListener("touchstart", (e) => {
+      const path = e.composedPath(), el = path[0], t0 = e.touches[0];
+      // Not on the sliders, nor with more fingers (Home Assistant uses three itself).
+      if (e.touches.length > 1 || this._leaving || card._dialog || card._arranging || card._menu || path.some((x) => x.localName === "input")) return;
+      let dx = 0, on = false, seen = [[e.timeStamp, 0]];
+      const stop = () => { el.removeEventListener("touchmove", move); el.removeEventListener("touchend", end); el.removeEventListener("touchcancel", cancel); };
+      const settle = (away) => {
+        root.style.transition = "transform .2s ease-out, opacity .2s ease-out";
+        root.style.transform = away ? `translateX(${Math.sign(dx) * 100}%)` : "none";
+        root.style.opacity = away ? "0" : "1";
+        this._leaving = away;
+        setTimeout(() => { this._leaving = false; if (away && this._page?.root === root) this._closePage(); else root.style.transition = root.style.transform = root.style.opacity = ""; }, 200);
+      };
+      const move = (m) => {
+        const t = m.touches[0], x = t.clientX - t0.clientX, y = t.clientY - t0.clientY;
+        if (m.touches.length > 1 || (!on && card._dialog)) { stop(); if (on) settle(false); return; }
+        if (!on) {
+          if (Math.hypot(x, y) < 12) return;
+          if (Math.abs(x) < Math.abs(y) * 1.5) { stop(); return; } // scrolling
+          on = true;
+          path.find((p) => p.classList?.contains("slot"))?.dispatchEvent(new PointerEvent("pointercancel")); // neither a tap nor a long press
+        }
+        if (m.cancelable) m.preventDefault();
+        dx = x;
+        seen.push([m.timeStamp, x]);
+        root.style.transform = `translateX(${dx}px)`;
+        root.style.opacity = String(1 - Math.min(1, Math.abs(dx) / root.clientWidth) * 0.5);
+      };
+      const end = (u) => {
+        stop();
+        if (!on) return;
+        if (u.cancelable) u.preventDefault();
+        // Fast during the last tenth of a second, and still away from where it began.
+        const [t, x] = seen.filter((p) => u.timeStamp - p[0] > 100).pop() || seen[0], speed = (dx - x) / Math.max(1, u.timeStamp - t);
+        const flick = Math.abs(speed) > 0.35 && speed * dx > 0 && Math.abs(dx) > 50;
+        settle(flick || Math.abs(dx) > root.clientWidth * 0.35);
+      };
+      const cancel = () => { stop(); if (on) settle(false); };
+      // On the element itself: it still gets them when the card is drawn again meanwhile.
+      el.addEventListener("touchmove", move, { passive: false });
+      el.addEventListener("touchend", end);
+      el.addEventListener("touchcancel", cancel);
+    }, { passive: true });
   }
   _closePage(back = true) {
     const p = this._page;
