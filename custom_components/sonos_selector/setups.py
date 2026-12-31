@@ -68,6 +68,7 @@ class Setups:
         self._hass = hass
         self._store: Store[dict] = Store(hass, 1, DOMAIN)
         self._data: dict = {}
+        self.tokens = None  # the logins for searching, see search.py
 
     async def async_load(self, shared: bool) -> None:
         """Load; shared is the default when nothing was stored yet."""

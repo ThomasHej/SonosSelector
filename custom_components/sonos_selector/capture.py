@@ -20,8 +20,10 @@ import requests
 
 try:
     from .const import PLAYLIST_PREFIX
+    from .search import found
 except ImportError:  # imported as a flat module when testing without HA
     from const import PLAYLIST_PREFIX
+    from search import found
 
 SIZE = 300
 HEAD_START = 10  # tracks to shuffle before the music starts; about 30 ms each
@@ -266,7 +268,8 @@ def preview(ip: str, kind: str, name_hint: str, ref: str = "", report=_silent) -
     """Name, picture and replay data for the dialog. Changes nothing on the speaker.
 
     Kind is what is playing (playlist, track, radio, input) or what was picked in the
-    library (favorite, saved, link), which ref identifies. The result has the kind to store.
+    library or a search (favorite, saved, link, station), which ref identifies. The result has
+    the kind to store.
     """
     report(0.05)
     c = _coordinator(ip)
@@ -297,9 +300,23 @@ def preview(ip: str, kind: str, name_hint: str, ref: str = "", report=_silent) -
             "arts": arts,
             "image": build_image(c.ip_address, arts, report, 0.3),
         }
+    if kind == "station":
+        if not (station := found(ref)):
+            raise ValueError("Please search for that station again.")
+        return {
+            "kind": "radio",
+            "title": station["title"],
+            "sub": station["by"],
+            "uri": station["id"],
+            "meta": station["meta"],
+            "image": build_image(c.ip_address, [station["thumb"]], report, 0.3),
+        }
     if kind == "link":
         link = spotify_link(ref)
-        info = _spotify_info(link)
+        if known := found(link):  # a search also finds what oEmbed doesn't know
+            info = {"title": known["title"], "thumbnail_url": known["thumb"]}
+        else:
+            info = _spotify_info(link)
         return {
             "kind": "link",
             "title": info.get("title") or "Spotify",

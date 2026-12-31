@@ -6,7 +6,7 @@ Background for anyone (including future you) picking up this project.
 
 One repo, installed in Home Assistant's Marketplace (the former HACS, built into HA from 2026.11) as an **Integration**:
 
-- `custom_components/sonos_selector/` - Python integration. It serves the card JS itself (static path + `add_extra_js_url`), so no Lovelace resource is needed. It exposes websocket commands `sonos_selector/` `now`, `library`, `preview`, `picture`, `capture`, `remove`, `play`, `active`, `get` and `save`. Never name a field `id`: HA uses it for the message number.
+- `custom_components/sonos_selector/` - Python integration. It serves the card JS itself (static path + `add_extra_js_url`), so no Lovelace resource is needed. It exposes websocket commands `sonos_selector/` `now`, `library`, `preview`, `picture`, `capture`, `remove`, `play`, `active`, `search`, `get` and `save` (and a few for the track list and covers). Never name a field `id`: HA uses it for the message number.
 - `custom_components/sonos_selector/www/sonos-selector-card.js` - the dashboard card (presets, now playing, play/pause, volume).
 - `capture.py` - blocking SoCo + Pillow code, run in an executor. Deliberately free of HA imports so it can be tested standalone against a speaker.
 
@@ -35,6 +35,10 @@ History: the first version was an integration (speaker grouping card), then a pu
 - Between tracks `entity_picture` changes or is missing for a moment. `_cover()` keeps the last one until the next is loaded. Usually the next one is there already: `ahead` gives the covers around the current track (640 px straight from Spotify's CDN, about 0.1 s), and `_readAhead()` loads them.
 - Browsing: the *Favorites* folder has an **empty** `media_content_id`. Code must test for the type, not for a truthy id, or it re-browses the root.
 - Artwork: every queue item has its own cover at `http://<speaker>:1400/getaa?...`. Sonos playlists have **no** cover and Spotify's playlist cover is not available. So the picture is a 2x2 collage of the first 4 covers (single cover for non-queue), built server-side, stored on the button as a ~30 kB base64 JPEG. Signed/proxy URLs expire, so the card never stores URLs, only data URLs.
+- Search (`search.py`) uses SoCo's `MusicService`, i.e. the search each service offers to Sonos. DR LYD, Sonos Radio and TuneIn are anonymous. Spotify is "AppLink": Sonos' own login can't be reused, so the options dialog gets one of its own (`begin_authentication`, the user agrees on Spotify's page, `complete_authentication`). It is kept in `.storage/sonos_selector.login`. Services renew it by themselves; SoCo then calls `save_token_pair`.
+- SoCo up to at least 0.32.5 (what HA 2026.12 has) isn't thread safe while it loads a service's search categories: parallel searches then say "does not support". So `_service()` loads them first, one at a time.
+- A found station is played with `x-sonosapi-stream:<id>?sid=&flags=8224&sn=0`, or `x-sonosapi-radio:` with flags 8296 when its type is `program` (Sonos Radio), plus DIDL with the service's `desc`. `sn=0` works for these services. Spotify results become share links, like everything else from Spotify.
+- What is played from a search belongs to no button (`button: ""`); its title is kept with it to show above the track, as Sonos doesn't know the name.
 - The speaker IP is read from the Sonos device's `configuration_url` in the device registry.
 
 ## Conventions
@@ -55,4 +59,4 @@ SoCo can be driven straight against a speaker (`pip install soco pillow requests
 ## Ideas not done
 
 - Per-button volume or target-group preset.
-- Browsing the user's own Spotify playlists. Needs a login: either HA's Spotify integration (its folder then appears under *More sources*, and picks are converted to share links) or linking Sonos' Spotify service through SoCo (`MusicService`, AppLink).
+- Browsing the user's own Spotify playlists, with the login the search has. Artists and podcasts in the search.

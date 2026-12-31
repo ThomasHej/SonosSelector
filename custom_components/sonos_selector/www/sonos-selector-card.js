@@ -16,6 +16,7 @@ const ICONS = {
   album: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 14.5c-2.49 0-4.5-2.01-4.5-4.5S9.51 7.5 12 7.5s4.5 2.01 4.5 4.5-2.01 4.5-4.5 4.5zm0-5.5c-.55 0-1 .45-1 1s.45 1 1 1 1-.45 1-1-.45-1-1-1z",
   artist: "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z",
   next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
+  search: "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
 };
 const ON = "#d98332"; // the button while music plays
 const icon = (p, s = 24) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24"><path fill="currentColor" d="${p}"/></svg>`;
@@ -57,6 +58,8 @@ const spotifyLink = (id) => {
 // Folders in HA's media browser that have no music for Sonos.
 const NO_MUSIC = /^media-source:\/\/(ai_task|camera|image|image_upload|shelly|tts)\b/;
 const LONG_MS = 600;
+// What a search finds, in the order it is shown.
+const FOUND = { playlist: ["Playlists", ICONS.playlist], track: ["Tracks", ICONS.music], station: ["Stations", ICONS.radio], album: ["Albums", ICONS.album] };
 const YELLOW = "#fdc50a";
 
 // ---- layout: buttons {id, x, y, w, h, p: preset or null} that always fill a 4x4 grid ----
@@ -436,7 +439,7 @@ class SonosSelectorCard extends HTMLElement {
     this._checkStart();
     this._render();
     try {
-      if (kind) await this._ws("play", { kind, button: slot, preset_id: p.id, meta: p.meta || "", shuffle: p.shuffle !== false, repeat: p.repeat !== false });
+      if (kind) await this._ws("play", { kind, button: slot, title: slot ? "" : p.title, preset_id: p.id, meta: p.meta || "", shuffle: p.shuffle !== false, repeat: p.repeat !== false });
       else await this._hass.callService("media_player", "play_media", {
         entity_id: this._player, media_content_id: p.id, media_content_type: p.type,
       });
@@ -451,7 +454,7 @@ class SonosSelectorCard extends HTMLElement {
     }
     if (s !== this._start) return;
     s.answered = true;
-    if (kind) this._active = { ...this._active, id: p.id, button: slot, started: true };
+    if (kind) this._active = { ...this._active, id: p.id, button: slot, title: slot ? "" : p.title, started: true };
     this._refreshActive();
     // Starting what already plays may not show in the state at all.
     s.timers = [setTimeout(() => { s.moved = true; this._checkStart(); }, 5000), setTimeout(() => {
@@ -526,6 +529,101 @@ class SonosSelectorCard extends HTMLElement {
   _closeDialog() { this._dialog = null; this._render(); }
   // These show what plays now, so they are redrawn while open.
   get _liveDialog() { return ["group", "cover", "queue"].includes(this._dialog?.view); }
+
+  // ---- search in all music services ----
+  // From the top of the card (tap plays), or to fill a button (then the dialog has a slot).
+  _openSearch() {
+    const s = (this._search = this._search || { q: "", filter: "all", n: 0 });
+    if (this._dialog) { this._dialog.view = "search"; this._dialog.form = null; } else this._dialog = { view: "search", slot: null };
+    this._render();
+    if (!s.res) this.shadowRoot.getElementById("q").focus({ preventScroll: true }); // not over the results of last time
+  }
+  _typed(now) {
+    const s = this._search, text = s.q.trim();
+    if (text === s.text && !s.error) { if (now && s.timer) this._runSearch(); return; }
+    clearTimeout(s.timer);
+    s.timer = null;
+    s.n++; // forget what is on its way
+    s.text = text; s.error = null;
+    s.loading = text.length > 1;
+    if (!s.loading) s.res = null;
+    this._drawFound();
+    if (s.loading) { if (now) this._runSearch(); else s.timer = setTimeout(() => this._runSearch(), 350); }
+  }
+  async _runSearch() {
+    const s = this._search, n = ++s.n;
+    clearTimeout(s.timer);
+    s.timer = null;
+    let res = null, error = null;
+    try { res = await this._ws("search", { text: s.text }); } catch (e) { error = e.message || String(e); }
+    if (n !== s.n) return; // more was typed
+    Object.assign(s, { res, error, loading: false });
+    this._drawFound(true);
+  }
+  // Only the results are drawn again, so typing isn't disturbed.
+  _drawFound(top) {
+    const el = this.shadowRoot.getElementById("found");
+    if (!el) return;
+    el.innerHTML = this._foundHtml();
+    this.shadowRoot.querySelectorAll(".chip").forEach((c) => c.setAttribute("aria-pressed", c.dataset.f === this._search.filter));
+    if (top) this.shadowRoot.querySelector(".dl").scrollTop = 0;
+    this._bindFound();
+  }
+  _searchHtml() {
+    const s = this._search;
+    return `<div class="sf"><input type="search" id="q" maxlength="100" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" placeholder="Playlists, tracks, albums, stations" aria-label="Search music" value="${esc(s.q)}">
+      <div class="chips">${[["all", "All"], ...Object.entries(FOUND).map(([k, [name]]) => [k, name])].map(([k, name]) => `<button class="chip" data-f="${k}" aria-pressed="${s.filter === k}">${name}</button>`).join("")}</div></div>
+      <div id="found" aria-live="polite">${this._foundHtml()}</div>`;
+  }
+  _foundHtml() {
+    const s = this._search, r = s.res, d = this._dialog, bar = s.loading ? `<div class="bar"></div>` : `<div class="nobar"></div>`;
+    if (s.error) return `${bar}<div class="msg err">Couldn't search: ${esc(s.error)}</div>`;
+    if (!r) return `${bar}${s.loading ? "" : `<div class="msg">${d.slot ? "Tap what you want on the button." : `Tap a result to play it.${this._canEdit ? " Hold it, or tap +, to put it on a button." : ""}`}</div>`}`;
+    const row = (it) => `<div class="sr"><button class="go" data-r="${r.items.indexOf(it)}"><span class="th">${icon(FOUND[it.type][1], 22)}${it.thumb ? `<img src="${esc(it.thumb)}" alt="" loading="lazy">` : ""}</span>
+      <span class="tn"><b>${esc(it.title)}</b><small>${esc([it.sub, it.by].filter((x, i, a) => x && a.indexOf(x) === i).join(" · "))}</small></span></button>
+      ${d.slot || !this._canEdit ? "" : `<button class="ib" data-add="${r.items.indexOf(it)}" title="Put on a button" aria-label="Put ${esc(it.title)} on a button">${icon(ICONS.plus, 22)}</button>`}</div>`;
+    const groups = Object.entries(FOUND).map(([k, [name]]) => {
+      const all = r.items.filter((x) => x.type === k), some = s.filter === "all" ? all.slice(0, 4) : all;
+      if (!all.length || !["all", k].includes(s.filter)) return "";
+      return `<div class="gh"><b>${name}</b>${some.length < all.length ? `<button class="more" data-f="${k}">Show all</button>` : ""}</div>${some.map(row).join("")}`;
+    }).join("");
+    const how = "Settings → Devices & services → Sonos Selector → Configure", admin = this._hass.user?.is_admin;
+    const spotify = r.spotify === "off" ? `Only radio stations are searched. ${admin ? "Connect" : "An administrator can connect"} Spotify under ${how} to find playlists, tracks and albums too.`
+      : r.spotify === "expired" ? `The Spotify login no longer works. ${admin ? "Connect" : "An administrator can connect"} it again under ${how}.` : "";
+    return `${bar}${groups || `<div class="msg">Nothing found.</div>`}${spotify ? `<div class="msg">${esc(spotify)}</div>` : ""}${r.failed.length ? `<div class="msg">No answer from ${esc(r.failed.join(", "))}.</div>` : ""}`;
+  }
+  _bindFound() {
+    const r = this.shadowRoot, s = this._search;
+    r.querySelectorAll("[data-f]").forEach((el) => (el.onclick = () => { s.filter = el.dataset.f; this._drawFound(true); }));
+    r.querySelectorAll("[data-add]").forEach((el) => (el.onclick = () => this._chooseSlot(s.res.items[+el.dataset.add])));
+    r.querySelectorAll(".sr img").forEach((im) => (im.onerror = () => im.remove()));
+    r.querySelectorAll("[data-r]").forEach((el) => {
+      const it = s.res.items[+el.dataset.r];
+      let timer = null, held = false;
+      const end = () => clearTimeout(timer);
+      const hold = () => { end(); if (held || this._dialog?.view !== "search" || this._dialog.slot) return; held = true; this._chooseSlot(it); };
+      el.onpointerdown = (e) => { held = false; end(); if (!e.button) timer = setTimeout(hold, LONG_MS); };
+      el.onpointerup = el.onpointerleave = el.onpointercancel = end;
+      el.oncontextmenu = (e) => { e.preventDefault(); hold(); };
+      el.onclick = () => { end(); if (!held) this._takeFound(it); };
+    });
+  }
+  // Tapped: play it, or put it on the button this search is for.
+  _takeFound(it) {
+    if (this._dialog.slot) { this._saveFound(it, "search"); return; }
+    this._dialog = null;
+    this._play({ ...it, shuffle: false, repeat: false }, ""); // in its own order and once, as in the Sonos app
+  }
+  _saveFound(it, from) { this._openCapture(it.kind === "radio" ? "station" : "link", it.id, from); }
+  _chooseSlot(it) {
+    this._dialog = this._canEdit ? { view: "slot", slot: null, item: it } : { view: "locked" };
+    this._render();
+  }
+  _slotHtml() {
+    return `<div class="sec"><div>Which button should play <b>${esc(this._dialog.item.title)}</b>?</div>
+      <div class="gp">${this._buttons.map((b) => `<button class="slot ${this._look(b.p, b)}" data-to="${b.id}" aria-label="${esc(b.p ? `Replace ${b.p.title}` : "Empty button")}" style="${Object.entries(pos(b)).map(([k, v]) => `${k}:${v}`).join(";")}">${b.p ? this._face(b.p) : icon(ICONS.plus, 28)}</button>`).join("")}</div>
+      <div class="hint">It replaces what is on the button. You can change name and picture before it is saved.</div></div>`;
+  }
 
   // ---- the tracks in the queue ----
   async _openQueue() {
@@ -619,7 +717,7 @@ class SonosSelectorCard extends HTMLElement {
     // DR sends "/ Artist - Title"; Home Assistant splits it but keeps the slash.
     const artist = (at.media_artist || "").replace(/^\s*\/\s*/, "");
     const from = radio ? (station(at.media_channel) === title ? "" : station(at.media_channel))
-      : active?.p.title || (at.media_playlist || "").replace(/^HA: (.*?)( \(\d+\))?$/, "$1");
+      : active?.p.title || (this._active?.id && isList("link", this._active.id) && this._active.title) || (at.media_playlist || "").replace(/^HA: (.*?)( \(\d+\))?$/, "$1");
     const cover = !live ? "" : this._cover(!at.entity_picture ? "" : at.entity_picture.startsWith("/") ? this._hass.hassUrl(at.entity_picture) : at.entity_picture, !radio);
     // Without a picture of its own (radio, often), use the one on the button.
     const own = live ? (start ? this._p(start.slot) : active?.p)?.img : null;
@@ -711,6 +809,7 @@ class SonosSelectorCard extends HTMLElement {
     this._render();
     if (view === "browse") { d.stack = []; this._browse(); }
     if (view === "library") this._loadLibrary();
+    if (view === "slot") d.slot = null;
   }
   async _browse() {
     const d = this._dialog;
@@ -1082,8 +1181,9 @@ class SonosSelectorCard extends HTMLElement {
     const doing = start ? "Starting" : pressed ? "Please wait" : playing ? "Pause" : "Play";
     const speakers = this._speakers, me = this._player, group = this._group();
     const many = speakers.length > 1, heading = this.page?.title ?? this._config.title;
-    const head = this.embedded || !(heading || this.page || many) ? "" : `<div class="hd">
+    const head = this.embedded || (moving && !(heading || this.page || many)) ? "" : `<div class="hd">
       ${this.page && !moving ? `<button class="ib" id="leave" title="Back" aria-label="Back">${icon(ICONS.back, 26)}</button>` : ""}<div class="title">${esc(heading)}</div>
+      ${moving ? "" : `<button class="ib" id="search" title="Search music" aria-label="Search music">${icon(ICONS.search, 24)}</button>`}
       ${many && !moving ? `<button class="room" id="room" aria-haspopup="true" aria-expanded="${!!this._menu}" title="Choose speaker"><span>${esc(this._name(me))}</span>${group.length > 1 ? `<small>+${group.length - 1}</small>` : ""}${icon(ICONS.down, 24)}</button>` : ""}</div>`;
     const menu = many && !moving ? `${this._menu ? `<div class="mb" id="mb"></div>` : ""}<div class="sps" ${this._menu ? "" : "hidden"}>${speakers.map((e) => {
       const st = this._hass.states[e].state;
@@ -1094,8 +1194,8 @@ class SonosSelectorCard extends HTMLElement {
 
     // Rebuilding the DOM loses focus and scroll position; put them back afterwards.
     const root = this.shadowRoot, act = root.activeElement;
-    const focus = act && (act.id ? "#" + act.id : act.dataset.i ? `.slot[data-i="${act.dataset.i}"]` : ["sp", "vol", "join", "tr"].filter((k) => act.dataset[k]).map((k) => `${act.closest(".dlg") ? ".dlg " : ""}[data-${k}="${act.dataset[k]}"]`)[0] || null);
-    const sel = act?.id === "lbl" ? [act.selectionStart, act.selectionEnd] : null;
+    const focus = act && (act.id ? "#" + act.id : act.dataset.i ? `.slot[data-i="${act.dataset.i}"]` : ["sp", "vol", "join", "tr", "r"].filter((k) => act.dataset[k]).map((k) => `${act.closest(".dlg") ? ".dlg " : ""}[data-${k}="${act.dataset[k]}"]`)[0] || null);
+    const sel = ["lbl", "q"].includes(act?.id) ? [act.selectionStart, act.selectionEnd] : null;
     const scroll = root.querySelector(".dl")?.scrollTop;
     this._shown = this._all.map((e) => this._hass.states[e]);
     const pics = ["art", "bgart", "bigart"].map((id) => root.getElementById(id));
@@ -1195,6 +1295,28 @@ class SonosSelectorCard extends HTMLElement {
         .tr.cur { box-shadow: inset 4px 0 ${YELLOW}; background: var(--secondary-background-color); }
         .tr.cur b { font-weight: 500; }
         .tr.cur .no { color: var(--primary-text-color); }
+        .dlg.tall { height: 85vh; }
+        .sf { position: sticky; top: 0; z-index: 1; padding: 12px 16px 8px; background: var(--card-background-color, #fff); }
+        .sf input { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 10px; border: 1px solid var(--divider-color); background: var(--secondary-background-color); color: var(--primary-text-color); font: inherit; font-size: 16px; }
+        .chips { display: flex; gap: 6px; margin-top: 8px; overflow-x: auto; scrollbar-width: none; }
+        .chip { flex: none; height: 34px; padding: 0 12px; border: 1px solid var(--divider-color); border-radius: 17px; background: none; color: var(--primary-text-color); font: inherit; font-size: .9em; cursor: pointer; }
+        .chip[aria-pressed=true] { background: var(--primary-color); border-color: var(--primary-color); color: var(--text-primary-color, #fff); }
+        .nobar { height: 4px; }
+        .gh { display: flex; align-items: center; justify-content: space-between; min-height: 40px; padding: 4px 16px 0; }
+        .gh b { font-weight: 500; }
+        .more { border: none; background: none; padding: 8px 0 8px 16px; color: var(--primary-color); font: inherit; font-size: .9em; cursor: pointer; }
+        .sr { display: flex; align-items: center; padding-right: 8px; }
+        .sr:hover { background: var(--secondary-background-color); }
+        .go { flex: 1; min-width: 0; min-height: 60px; padding: 5px 8px 5px 16px; display: flex; align-items: center; gap: 12px; border: none; background: none; color: var(--primary-text-color); font: inherit; text-align: left; cursor: pointer;
+          user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+        .go .th { position: relative; flex: none; width: 48px; height: 48px; border-radius: 6px; overflow: hidden; display: flex; align-items: center; justify-content: center; background: var(--secondary-background-color); color: var(--secondary-text-color); }
+        .go .th img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+        .go .tn { flex: 1; min-width: 0; }
+        .go b, .go small { display: block; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .go small { color: var(--secondary-text-color); }
+        .go:focus-visible, .chip:focus-visible, .more:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+        .gp { position: relative; width: min(100%, 50vh); aspect-ratio: 1; margin: 0 auto; }
+        .gp .slot { position: absolute; padding: 0; font: inherit; color: var(--primary-text-color); text-align: left; }
         .sm { flex: none; width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%; border: 3px solid var(--divider-color); border-top-color: var(--primary-color); animation: spin .8s linear infinite; }
         .ov.big { flex-direction: column; gap: 14px; padding: 16px; box-sizing: border-box; background: rgba(0,0,0,.88); color: #fff; text-align: center; cursor: pointer; }
         .big .pi { position: relative; width: min(100%, calc(100vh - 150px)); aspect-ratio: 1; border-radius: 12px; overflow: hidden; display: flex; align-items: center; justify-content: center; background: #333; }
@@ -1379,8 +1501,8 @@ class SonosSelectorCard extends HTMLElement {
     return `
       <div class="sec"><b>Capture what is playing now into this button</b>
         ${!d.now ? `<div class="bar"></div>` : d.now.error ? `<div class="err">${esc(d.now.error)}</div>`
-          : buttons ? "" : `<div class="hint">Nothing is playing right now, but you can select from the library.</div>`}
-        <div class="btns">${buttons}<button class="b pri" id="library">Select from Library</button></div>
+          : buttons ? "" : `<div class="hint">Nothing is playing right now, but you can search, or select from the library.</div>`}
+        <div class="btns">${buttons}<button class="b pri" id="find">Search Music</button><button class="b pri" id="library">Select from Library</button></div>
       </div>
       ${p ? `<div class="sec"><b>Change options for button</b>
         <div class="btns">
@@ -1465,17 +1587,17 @@ class SonosSelectorCard extends HTMLElement {
     }
     const d = this._dialog, p = this._p(d.slot), f = d.form;
     const title = d.view === "group" ? "Group speakers" : d.view === "queue" ? `${this._track().from || "Queue"}${d.tracks ? ` (${d.tracks.length})` : ""}` : d.view === "browse" ? d.stack[d.stack.length - 1]?.title || "More sources"
-      : d.view === "library" ? "Select from Library"
+      : d.view === "library" ? "Select from Library" : d.view === "search" ? "Search" : d.view === "slot" || (d.view === "form" && ["search", "slot"].includes(f.from)) ? "Put on a button"
       : d.view === "form" ? (f.edit ? "Edit Options" : f.pick ? "Select from Library" : { playlist: "Capture Playlist", track: "Capture Track", radio: "Capture Radio", input: "Capture Input" }[f.kind])
       : p ? p.title : "Empty button";
-    return `<div class="ov" id="ov"><div class="dlg" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+    return `<div class="ov" id="ov"><div class="dlg ${d.view === "search" ? "tall" : ""}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <div class="dh">
-        ${["browse", "library"].includes(d.view) ? `<button class="b" id="back" aria-label="Back">${icon(ICONS.back, 18)}</button>` : ""}
+        ${["browse", "library", "slot"].includes(d.view) || (d.view === "search" && d.slot) ? `<button class="b" id="back" aria-label="Back">${icon(ICONS.back, 18)}</button>` : ""}
         ${d.view === "menu" && p?.img ? `<img class="mini" src="${esc(p.img)}" alt="">` : ""}
         <div class="t">${esc(title)}</div>
         <button class="b" id="close" aria-label="Close">✕</button>
       </div>
-      <div class="dl">${d.view === "locked" ? `<div class="sec">Only administrators can change the buttons.</div>` : d.view === "group" ? this._groupHtml() : d.view === "queue" ? this._queueHtml() : d.view === "menu" ? this._menuHtml() : d.view === "form" ? this._formHtml() : d.view === "library" ? this._libraryHtml() : this._browseHtml()}</div>
+      <div class="dl">${d.view === "locked" ? `<div class="sec">Only administrators can change the buttons.</div>` : d.view === "group" ? this._groupHtml() : d.view === "queue" ? this._queueHtml() : d.view === "menu" ? this._menuHtml() : d.view === "form" ? this._formHtml() : d.view === "library" ? this._libraryHtml() : d.view === "search" ? this._searchHtml() : d.view === "slot" ? this._slotHtml() : this._browseHtml()}</div>
     </div></div>`;
   }
 
@@ -1581,6 +1703,7 @@ class SonosSelectorCard extends HTMLElement {
     click("pv", () => this._hass.callService("media_player", "media_previous_track", { entity_id: this._player }));
     click("queue", () => this._openQueue());
     click("big", () => { this._dialog = { view: "cover" }; this._render(); r.getElementById("ov").focus({ preventScroll: true }); });
+    click("search", () => this._openSearch());
     click("leave", () => this.page.back());
     click("room", () => { this._menu = !this._menu; this._render(); });
     click("mb", () => { this._menu = false; this._render(); });
@@ -1620,6 +1743,13 @@ class SonosSelectorCard extends HTMLElement {
     on("pic", (e) => this._upload(e.target.files[0]), "onchange");
     on("edit", () => this._openEdit());
     on("arrange", () => { this._arranging = true; this._closeDialog(); });
+    on("find", () => this._openSearch());
+    if (d.view === "search") {
+      this._bindFound();
+      on("q", (e) => { this._search.q = e.target.value; this._typed(); }, "oninput");
+      on("q", (e) => { if (e.key === "Enter") { e.target.blur(); this._typed(true); } }, "onkeydown"); // blur: puts the phone's keyboard away
+    }
+    r.querySelectorAll("[data-to]").forEach((el) => (el.onclick = () => { d.slot = el.dataset.to; this._saveFound(d.item, "slot"); }));
     on("library", () => this._setView("library"));
     on("browse", () => this._setView("browse"));
     on("link", (e) => (d.link = e.target.value), "oninput");
@@ -1651,7 +1781,7 @@ class SonosSelectorCard extends HTMLElement {
     on("newpic", () => this._newPicture());
     on("origpic", () => this._originalPicture());
     // HA's media browser
-    on("back", () => { if (d.stack.length) { d.stack.pop(); this._browse(); } else this._setView(d.view === "browse" ? "library" : "menu"); });
+    on("back", () => { if (d.view === "slot") { this._dialog = null; this._openSearch(); } else if (d.stack.length) { d.stack.pop(); this._browse(); } else this._setView(d.view === "browse" ? "library" : "menu"); });
     r.querySelectorAll(".row[data-k]").forEach((row) => {
       row.onclick = (e) => {
         const it = d.items[+row.dataset.k];

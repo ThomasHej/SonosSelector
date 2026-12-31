@@ -23,12 +23,21 @@ your other cards with the same first speaker.
 
 ## Who has which buttons
 
-*Settings → Devices & services → Sonos Selector → Configure* (administrators only):
+*Settings → Devices & services → Sonos Selector → Configure → Who has which buttons* (administrators only):
 
 - **Buttons** - *The same for everyone* (default for new installations) or *Each user has their own*.
   - From shared to own: every user starts with a copy of the shared buttons.
   - From own to shared: after a warning, the buttons you have become the shared ones, and everyone else's are deleted.
 - **Only administrators can change the buttons** - others can still play them.
+
+## Search
+
+Tap the magnifying glass at the top to search playlists, tracks, albums and radio stations in one go. **Tap** a result to play it
+on the chosen speaker. **Hold** it, or tap **+**, to put it on a button. When you set up a button, *Search Music* does the same for that button.
+
+Radio stations (DR LYD, Sonos Radio, TuneIn, as far as Sonos offers them in your country) work right away. For Spotify, an administrator connects it once:
+*Settings → Devices & services → Sonos Selector → Configure → Connect Spotify for searching*. Spotify must also be added in the Sonos app, because
+that is what plays the music. Everyone who uses the card searches with this Spotify account. The login stays in Home Assistant, and *Disconnect Spotify* deletes it.
 
 ## Use
 
@@ -37,6 +46,7 @@ your other cards with the same first speaker.
   - **Capture Playlist / Capture Track** (or **Capture Radio**) - shows the name and picture of what is playing. Change the
     name, choose shuffle and repeat (playlists, both on by default) and press **Save**. A playlist is saved on Sonos as
     `HA: <name>` (numbered if the name is taken); its picture is a 2x2 collage of the first four covers.
+  - **Search Music** - see above.
   - **Select from Library** - paste a Spotify link (*Share > Copy link* on a playlist, album or track), or pick one of your
     Sonos favorites or playlists. *More sources in Home Assistant* opens HA's media browser (radio, local music, ...).
   - **Delete current picture**, **Upload new picture**, **Edit Options** (name, show name, picture, shuffle, repeat) or **Clear button**.

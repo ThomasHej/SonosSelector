@@ -1,15 +1,21 @@
-"""Set up the integration, and choose who shares the buttons and who may change them."""
+"""Set up the integration, choose who shares the buttons and may change them, and connect Spotify."""
 
 from __future__ import annotations
+
+import logging
 
 import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.http import current_request
 from homeassistant.helpers.selector import BooleanSelector, SelectSelector, SelectSelectorConfig
 
+from . import search
 from .const import DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
 
 SHARED = "shared"
 PER_USER = "per_user"
@@ -37,12 +43,68 @@ class SonosSelectorOptionsFlow(config_entries.OptionsFlow):
 
     def __init__(self) -> None:
         self._input: dict = {}
+        self._login: tuple | None = None  # speaker, page to open, and two codes
 
     def _user(self):
         request = current_request.get()
         return request.get("hass_user") if request else None
 
     async def async_step_init(self, user_input=None):
+        if (setups := self.hass.data.get(DOMAIN)) is None:
+            return self.async_abort(reason="not_loaded")
+        steps = ["settings", "spotify", "spotify_off"] if setups.tokens.data else ["settings", "spotify"]
+        return self.async_show_menu(step_id="init", menu_options=steps)
+
+    def _begin_login(self, ips: list[str]) -> tuple:
+        """Through the first speaker that answers."""
+        error = ValueError("No Sonos speaker found.")
+        for ip in ips:
+            try:
+                return ip, *search.begin_login(ip)
+            except Exception as err:  # noqa: BLE001 - try the next one
+                error = err
+        raise error
+
+    async def async_step_spotify(self, user_input=None):
+        """Let the user agree on Spotify's own page, then fetch the login."""
+        from . import _speaker_ip
+
+        if (setups := self.hass.data.get(DOMAIN)) is None:
+            return self.async_abort(reason="not_loaded")
+        errors = {}
+        try:
+            if self._login is None:
+                ips = []
+                for entry in er.async_get(self.hass).entities.values():
+                    state = self.hass.states.get(entry.entity_id)
+                    if entry.platform == "sonos" and entry.domain == "media_player" and state and state.state != "unavailable":
+                        ips.append(_speaker_ip(self.hass, entry.entity_id))
+                self._login = await self.hass.async_add_executor_job(self._begin_login, ips)
+            elif user_input is not None:
+                ip, _, code, device = self._login
+                if await self.hass.async_add_executor_job(search.finish_login, ip, code, device, setups.tokens):
+                    return self.async_create_entry(data={})
+                errors["base"] = "not_yet"
+        except Exception as err:  # noqa: BLE001 - tell the user, details are in the log
+            _LOGGER.warning("Connecting Spotify failed: %s", type(err).__name__)
+            return self.async_abort(reason="spotify_failed")
+        return self.async_show_form(
+            step_id="spotify",
+            data_schema=vol.Schema({}),
+            errors=errors,
+            description_placeholders={"url": self._login[1]},
+        )
+
+    async def async_step_spotify_off(self, user_input=None):
+        """Forget the login."""
+        if (setups := self.hass.data.get(DOMAIN)) is None:
+            return self.async_abort(reason="not_loaded")
+        if user_input is not None:
+            setups.tokens.replace({})
+            return self.async_create_entry(data={})
+        return self.async_show_form(step_id="spotify_off", data_schema=vol.Schema({}))
+
+    async def async_step_settings(self, user_input=None):
         if (setups := self.hass.data.get(DOMAIN)) is None:
             return self.async_abort(reason="not_loaded")
         if user_input is not None:
@@ -52,7 +114,7 @@ class SonosSelectorOptionsFlow(config_entries.OptionsFlow):
                 return await self.async_step_confirm_shared()
             return await self._finish()
         return self.async_show_form(
-            step_id="init",
+            step_id="settings",
             data_schema=vol.Schema(
                 {
                     vol.Required("buttons", default=SHARED if setups.shared else PER_USER): SelectSelector(

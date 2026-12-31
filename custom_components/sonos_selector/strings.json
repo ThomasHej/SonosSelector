@@ -14,6 +14,14 @@
     "step": {
       "init": {
         "title": "Sonos Selector",
+        "menu_options": {
+          "settings": "Who has which buttons",
+          "spotify": "Connect Spotify for searching",
+          "spotify_off": "Disconnect Spotify"
+        }
+      },
+      "settings": {
+        "title": "Sonos Selector",
         "data": {
           "buttons": "Buttons",
           "admin_only": "Only administrators can change the buttons"
@@ -26,11 +34,23 @@
       "confirm_shared": {
         "title": "Delete everyone's own buttons?",
         "description": "The buttons that **{user}** has now will become the shared buttons for everyone.\n\n**All other users' own buttons will be deleted**, including the Sonos playlists that were captured for them. This can't be undone."
+      },
+      "spotify": {
+        "title": "Connect Spotify",
+        "description": "1. [Open Spotify's page]({url}) and agree there.\n2. Come back here and press *Submit*.\n\nSonos has its own connection to Spotify; this one lets the card search. Everyone who uses the card then searches with this Spotify account. The login is kept in Home Assistant."
+      },
+      "spotify_off": {
+        "title": "Disconnect Spotify?",
+        "description": "The login is deleted from Home Assistant. Searching then only finds radio stations. Your buttons keep working."
       }
     },
     "abort": {
       "not_loaded": "Sonos Selector isn't running. Restart Home Assistant and try again.",
-      "unknown_user": "Can't tell which user you are. Log in and try again."
+      "unknown_user": "Can't tell which user you are. Log in and try again.",
+      "spotify_failed": "Couldn't connect Spotify. Start again, and check that a Sonos speaker is on."
+    },
+    "error": {
+      "not_yet": "Spotify hasn't confirmed yet. Agree on Spotify's page first, then press Submit."
     }
   },
   "selector": {

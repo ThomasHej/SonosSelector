@@ -14,9 +14,10 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
-from . import capture
+from . import capture, search
 from .const import DOMAIN, FRONTEND_URL, VERSION
 from .setups import Conflict, NotAllowed, Setups
 
@@ -48,6 +49,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ws_covers,
         ws_ahead,
         ws_jump,
+        ws_search,
         ws_get,
         ws_save,
     ):
@@ -127,7 +129,7 @@ async def ws_now(hass: HomeAssistant, connection, msg) -> None:
         vol.Required("type"): "sonos_selector/preview",
         **_ENTITY,
         vol.Required("kind"): vol.In(
-            ["playlist", "track", "radio", "input", "favorite", "saved", "link"]
+            ["playlist", "track", "radio", "input", "favorite", "saved", "link", "station"]
         ),
         vol.Optional("name", default=""): str,
         vol.Optional("ref", default=""): str,
@@ -199,6 +201,7 @@ async def ws_remove(hass: HomeAssistant, connection, msg) -> None:
             ["playlist", "container", "link", "track", "radio", "input"]
         ),
         vol.Optional("button", default=""): str,
+        vol.Optional("title", default=""): str,  # of something played from a search
         vol.Required("preset_id"): str,  # playlist title, or the uri/link for the other kinds
         vol.Optional("meta", default=""): str,
         vol.Optional("shuffle", default=True): bool,
@@ -212,7 +215,7 @@ async def ws_play(hass: HomeAssistant, connection, msg) -> None:
     if (result := await _run(hass, connection, msg, capture.play, *args)) is None:
         return
     _, shuffle_rest = result
-    playing = {"id": msg["preset_id"], "button": msg["button"], "print": None}
+    playing = {"id": msg["preset_id"], "button": msg["button"], "title": msg["title"], "print": None}
     try:
         ip = _speaker_ip(hass, msg["entity_id"])
         playing["print"] = await hass.async_add_executor_job(capture.fingerprint, ip)
@@ -279,6 +282,24 @@ async def ws_jump(hass: HomeAssistant, connection, msg) -> None:
         connection.send_result(msg["id"], result)
 
 
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "sonos_selector/search",
+        **_ENTITY,
+        vol.Required("text"): vol.All(str, vol.Strip, vol.Length(min=2, max=100)),
+    }
+)
+@websocket_api.async_response
+async def ws_search(hass: HomeAssistant, connection, msg) -> None:
+    """Search all music services."""
+    if (setups := hass.data.get(DOMAIN)) is None:
+        connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
+        return
+    args = (msg["text"], setups.tokens)
+    if (result := await _run(hass, connection, msg, search.search, *args)) is not None:
+        connection.send_result(msg["id"], result)
+
+
 @websocket_api.websocket_command({vol.Required("type"): "sonos_selector/active", vol.Optional("buttons"): str, **_ENTITY})
 @websocket_api.async_response
 async def ws_active(hass: HomeAssistant, connection, msg) -> None:
@@ -295,14 +316,14 @@ async def ws_active(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
         return
     setup = setups.current(msg.get("buttons", entity_id), connection.user.id)
-    result = {"id": None, "button": None, "started": False, "v": setup["v"] if setup else None}
+    result = {"id": None, "button": None, "title": "", "started": False, "v": setup["v"] if setup else None}
     if started := setups.all_playing(entity_id):
         result["started"] = True
         try:
             now = await hass.async_add_executor_job(capture.fingerprint, _speaker_ip(hass, entity_id))
             # In a group, the button may have been tapped while another speaker was chosen.
             if playing := next((p for p in started if p["print"] == now), None):
-                result |= {"id": playing["id"], "button": playing["button"]}
+                result |= {"id": playing["id"], "button": playing["button"], "title": playing.get("title", "")}
         except Exception as err:  # noqa: BLE001 - speaker is off or busy
             _LOGGER.debug("Can't tell what %s plays: %r", entity_id, err)
     connection.send_result(msg["id"], result)
@@ -378,9 +399,26 @@ async def ws_save(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], {"v": setup["v"]})
 
 
+def _login_store(hass: HomeAssistant) -> Store[dict]:
+    """Where the Spotify login is kept: in a file only Home Assistant can read."""
+    return Store(hass, 1, f"{DOMAIN}.login", private=True)
+
+
+async def _async_load_tokens(hass: HomeAssistant) -> search.Tokens:
+    store = _login_store(hass)
+
+    def changed() -> None:  # also from worker threads, when a service renews its login
+        hass.loop.call_soon_threadsafe(store.async_delay_save, lambda: tokens.data, 1)
+
+    tokens = search.Tokens(await store.async_load(), changed)
+    search.forget()
+    return tokens
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     setups = Setups(hass)
     await setups.async_load(shared=entry.data.get("shared", False))
+    setups.tokens = await _async_load_tokens(hass)
     hass.data[DOMAIN] = setups
     return True
 
@@ -388,3 +426,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.pop(DOMAIN, None)
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Don't leave the login behind."""
+    await _login_store(hass).async_remove()
