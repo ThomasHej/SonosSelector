@@ -8,6 +8,7 @@ const ICONS = {
   down: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z",
   prev: "M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z",
   back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
+  cog: "M19.14 12.94c.04-.3.06-.61.06-.94s-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.48.48 0 0 0-.12-.61l-2.01-1.58zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2z",
   plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
   folder: "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z",
   music: "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z",
@@ -208,6 +209,9 @@ class SonosSelectorCard extends HTMLElement {
   }
   _reset() { this._buttons = this._resolve(this._data).buttons; this._removed = {}; this._dirty = false; }
   connectedCallback() { this._loaded = false; window.addEventListener("sonos-selector-saved", this._onSaved);
+    this._onBack = this._onBack || (() => this._backFromLogin());
+    document.addEventListener("visibilitychange", this._onBack);
+    window.addEventListener("focus", this._onBack);
     window.addEventListener("sonos-selector-player", this._onPlayer);
     // The queue can be changed in the Sonos app without the track changing.
     clearInterval(this._timer);
@@ -215,7 +219,7 @@ class SonosSelectorCard extends HTMLElement {
     this._clock = setInterval(() => { if (this._hass && !document.hidden) { this._tick(); this._readAhead(); this._checkAbout(); } }, 1000);
     let tick = 0; // less often while nothing plays
     this._timer = setInterval(() => { if (this._hass && !document.hidden && (this._state?.state === "playing" || ++tick % 6 === 0)) this._refreshActive(); }, 10000); } // pick up changes made on other devices
-  disconnectedCallback() { this._drag = this._pressing = false; clearInterval(this._timer); clearInterval(this._clock); clearTimeout(this._aheadT); this._aheadKey = null; this._endStart(); this._endPress(); this._closePage(false); window.removeEventListener("sonos-selector-saved", this._onSaved); window.removeEventListener("sonos-selector-player", this._onPlayer); }
+  disconnectedCallback() { this._drag = this._pressing = false; clearInterval(this._timer); clearInterval(this._clock); clearTimeout(this._aheadT); this._aheadKey = null; this._endStart(); this._endPress(); this._closePage(false); window.removeEventListener("sonos-selector-saved", this._onSaved); document.removeEventListener("visibilitychange", this._onBack); window.removeEventListener("focus", this._onBack); window.removeEventListener("sonos-selector-player", this._onPlayer); }
   getCardSize() { return this._config?.button ? 2 : 5; }
   getGridOptions() { return this._config?.button ? { columns: 3, rows: 2, min_columns: 2, min_rows: 1 } : {}; }
 
@@ -537,7 +541,59 @@ class SonosSelectorCard extends HTMLElement {
     const s = (this._search = this._search || { q: "", filter: "all", n: 0 });
     if (this._dialog) { this._dialog.view = "search"; this._dialog.form = null; } else this._dialog = { view: "search", slot: null };
     this._render();
-    if (!s.res) this.shadowRoot.getElementById("q").focus({ preventScroll: true }); // not over the results of last time
+    if (s.stale) { s.stale = false; s.res = null; s.text = null; this._typed(true); } // other services than last time
+    else if (!s.res) this.shadowRoot.getElementById("q").focus({ preventScroll: true }); // not over the results of last time
+  }
+  // ---- connecting music services for the search (administrators) ----
+  async _openServices() {
+    const d = this._dialog;
+    Object.assign(d, { view: "services", services: null, note: null, busy: null, ask: null, urls: {} });
+    this._render();
+    await this._login("status");
+  }
+  async _login(action, service, quiet) {
+    const d = this._dialog;
+    if (d?.view !== "services" || d.busy) return;
+    Object.assign(d, { busy: { action, service }, ask: null });
+    if (!quiet) { d.note = null; this._render(); }
+    let r = null, error = null;
+    try { r = await this._ws("login", { action, ...(service ? { service } : {}) }); } catch (e) { error = e.message || String(e); }
+    d.busy = null;
+    if (r && (r.done || action === "disconnect")) {
+      this._search.stale = true;
+      const gone = this._search.res?.logins, name = r.services.find((x) => x.id === service)?.name;
+      if (gone && name) delete gone[name]; // no longer expired
+    }
+    if (this._dialog !== d || d.view !== "services") return;
+    if (error) { d.note = { service, error: true, text: error }; delete d.urls[service]; d.services?.forEach((x) => { if (x.id === service) x.pending = false; }); }
+    if (r) {
+      d.services = r.services;
+      if (r.url) d.urls[service] = r.url;
+      if (r.done) { delete d.urls[service]; d.note = { service, text: "Connected. It is searched from now on." }; }
+      else if (action === "finish" && !quiet) d.note = { service, error: true, text: "Not confirmed yet. Finish on the service's page first." };
+    }
+    this._render();
+  }
+  // Back from the service's page: see by ourselves whether it worked.
+  _backFromLogin() {
+    const d = this._dialog, x = d?.view === "services" && !document.hidden && d.services?.find((y) => y.pending && d.urls[y.id]);
+    if (x) this._login("finish", x.id, true);
+  }
+  _servicesHtml() {
+    const d = this._dialog, old = this._search?.res?.logins || {};
+    if (!d.services) return d.note ? `<div class="msg err">${esc(d.note.text)}</div>` : `<div class="sec"><div class="bar"></div></div>`;
+    return `<div class="sec"><div class="hint">Radio stations are always searched. Connect a service to find its playlists, tracks and albums too. It must also be added in the Sonos app, because that is what plays the music. Everyone who uses this card searches with your account.</div></div>
+      ${d.services.map((x) => {
+        const busy = d.busy?.service === x.id, off = d.busy ? "disabled" : "", expired = x.on && old[x.name] === "expired", url = d.urls[x.id], b = (what, text, pri) => `<button class="b ${pri ? "pri" : ""}" data-login="${what}" data-s="${x.id}" ${off}>${text}</button>`;
+        return `<div class="sec"><div class="sv"><b>${esc(x.name)}</b><span class="${expired ? "err" : ""}">${expired ? "Login no longer works" : x.on ? "Connected" : "Not connected"}</span></div>
+          ${busy ? `<div class="bar"></div>` : ""}
+          ${x.pending ? `${url ? `<div>1. Log in and agree on the service's own page.</div><div class="btns"><a class="b pri" target="_blank" rel="noopener noreferrer" href="${esc(url)}">Open ${esc(x.name)}</a></div>` : ""}
+            <div>${url ? "2. Come back here." : "Have you finished on the service's page?"}${x.id === "yousee" ? " YouSee may end with “Der skete en fejl!”. It usually worked anyway." : ""}</div>
+            <div class="btns">${b("finish", "I have logged in", !url)}${b("begin", "Start again")}</div>`
+          : d.ask === x.id ? `<div>Stop searching ${esc(x.name)}? Your buttons keep working.</div><div class="btns">${b("disconnect", "Disconnect", true)}<button class="b" data-ask="">Cancel</button></div>`
+          : `<div class="btns">${!x.on || expired ? b("begin", x.on ? "Connect again" : "Connect", true) : ""}${x.on ? `<button class="b" data-ask="${x.id}" ${off}>Disconnect</button>` : ""}</div>`}
+          ${d.note?.service === x.id ? `<div class="${d.note.error ? "err" : "good"}" role="status">${esc(d.note.text)}</div>` : ""}</div>`;
+      }).join("")}`;
   }
   _typed(now) {
     const s = this._search, text = s.q.trim();
@@ -588,15 +644,17 @@ class SonosSelectorCard extends HTMLElement {
       if (!all.length || !["all", k].includes(s.filter)) return "";
       return `<div class="gh"><b>${name}</b>${some.length < all.length ? `<button class="more" data-f="${k}">Show all</button>` : ""}</div>${some.map(row).join("")}`;
     }).join("");
-    const how = "Settings → Devices & services → Sonos Selector → Configure", admin = this._hass.user?.is_admin;
+    const admin = this._hass.user?.is_admin;
     const logins = Object.entries(r.logins || {}), gone = logins.filter(([, x]) => x === "expired").map(([n]) => n);
-    const hint = gone.length ? `The login for ${gone.join(" and ")} no longer works. ${admin ? "Connect" : "An administrator can connect"} it again under ${how}.`
-      : logins.length && logins.every(([, x]) => x === "off") ? `Only radio stations are searched. ${admin ? "Connect" : "An administrator can connect"} ${logins.map(([n]) => n).join(" or ")} under ${how} to find playlists, tracks and albums too.` : "";
-    return `${bar}${groups || `<div class="msg">Nothing found.</div>`}${hint ? `<div class="msg">${esc(hint)}</div>` : ""}${r.failed.length ? `<div class="msg">No answer from ${esc(r.failed.join(", "))}.</div>` : ""}`;
+    const hint = gone.length ? `The login for ${gone.join(" and ")} no longer works. ${admin ? "Connect" : "An administrator can connect"} it again.`
+      : logins.length && logins.every(([, x]) => x === "off") ? `Only radio stations are searched. ${admin ? "Connect" : "An administrator can connect"} ${logins.map(([n]) => n).join(" or ")} to find playlists, tracks and albums too.` : "";
+    return `${bar}${groups || `<div class="msg">Nothing found.</div>`}${hint ? `<div class="msg">${esc(hint)}${admin ? `<div><button class="b pri" id="toserv">Music services</button></div>` : ""}</div>` : ""}${r.failed.length ? `<div class="msg">No answer from ${esc(r.failed.join(", "))}.</div>` : ""}`;
   }
   _bindFound() {
     const r = this.shadowRoot, s = this._search;
     r.querySelectorAll("[data-f]").forEach((el) => (el.onclick = () => { s.filter = el.dataset.f; this._drawFound(true); }));
+    const serv = r.getElementById("toserv");
+    if (serv) serv.onclick = () => this._openServices();
     r.querySelectorAll("[data-add]").forEach((el) => (el.onclick = () => this._chooseSlot(s.res.items[+el.dataset.add])));
     r.querySelectorAll(".sr img").forEach((im) => (im.onerror = () => im.remove()));
     r.querySelectorAll("[data-r]").forEach((el) => {
@@ -1413,6 +1471,12 @@ class SonosSelectorCard extends HTMLElement {
         .rng::-moz-range-thumb { width: 20px; height: 20px; border: none; border-radius: 50%; background: var(--primary-color); box-shadow: 0 1px 4px rgba(0,0,0,.35); }
         .rng:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--primary-color); outline-offset: 3px; }
         .sec { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+        .sv { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+        .sv b { font-weight: 500; font-size: 1.1em; }
+        .sv span:not(.err) { color: var(--secondary-text-color); }
+        .good { color: var(--success-color, #43a047); }
+        .msg #toserv { margin-top: 12px; }
+        a.b { text-align: center; text-decoration: none; border-radius: 8px; box-sizing: border-box; background: var(--primary-color); color: var(--text-primary-color, #fff); }
         .sec + .sec { border-top: 1px solid var(--divider-color); }
         .btns { display: flex; flex-wrap: wrap; gap: 8px; }
         .btns .b { flex: 1 1 130px; padding: 12px; }
@@ -1625,17 +1689,18 @@ class SonosSelectorCard extends HTMLElement {
     }
     const d = this._dialog, p = this._p(d.slot), f = d.form;
     const title = d.view === "group" ? "Group speakers" : d.view === "queue" ? `${this._track().from || "Queue"}${d.tracks ? ` (${d.tracks.length})` : ""}` : d.view === "browse" ? d.stack[d.stack.length - 1]?.title || "More sources"
-      : d.view === "library" ? "Select from Library" : d.view === "search" ? "Search" : d.view === "slot" || (d.view === "form" && ["search", "slot"].includes(f.from)) ? "Put on a button"
+      : d.view === "library" ? "Select from Library" : d.view === "search" ? "Search" : d.view === "services" ? "Music services" : d.view === "slot" || (d.view === "form" && ["search", "slot"].includes(f.from)) ? "Put on a button"
       : d.view === "form" ? (f.edit ? "Edit Options" : f.pick ? "Select from Library" : { playlist: "Capture Playlist", track: "Capture Track", radio: "Capture Radio", input: "Capture Input" }[f.kind])
       : p ? p.title : "Empty button";
     return `<div class="ov" id="ov"><div class="dlg ${d.view === "search" ? "tall" : ""}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <div class="dh">
-        ${["browse", "library", "slot"].includes(d.view) || (d.view === "search" && d.slot) ? `<button class="b" id="back" aria-label="Back">${icon(ICONS.back, 18)}</button>` : ""}
+        ${["browse", "library", "slot", "services"].includes(d.view) || (d.view === "search" && d.slot) ? `<button class="b" id="back" aria-label="Back">${icon(ICONS.back, 18)}</button>` : ""}
         ${d.view === "menu" && p?.img ? `<img class="mini" src="${esc(p.img)}" alt="">` : ""}
         <div class="t">${esc(title)}</div>
+        ${d.view === "search" && this._hass.user?.is_admin ? `<button class="b" id="services" title="Music services" aria-label="Music services">${icon(ICONS.cog, 18)}</button>` : ""}
         <button class="b" id="close" aria-label="Close">✕</button>
       </div>
-      <div class="dl">${d.view === "locked" ? `<div class="sec">Only administrators can change the buttons.</div>` : d.view === "group" ? this._groupHtml() : d.view === "queue" ? this._queueHtml() : d.view === "menu" ? this._menuHtml() : d.view === "form" ? this._formHtml() : d.view === "library" ? this._libraryHtml() : d.view === "search" ? this._searchHtml() : d.view === "slot" ? this._slotHtml() : this._browseHtml()}</div>
+      <div class="dl">${d.view === "locked" ? `<div class="sec">Only administrators can change the buttons.</div>` : d.view === "group" ? this._groupHtml() : d.view === "queue" ? this._queueHtml() : d.view === "menu" ? this._menuHtml() : d.view === "form" ? this._formHtml() : d.view === "library" ? this._libraryHtml() : d.view === "search" ? this._searchHtml() : d.view === "slot" ? this._slotHtml() : d.view === "services" ? this._servicesHtml() : this._browseHtml()}</div>
     </div></div>`;
   }
 
@@ -1787,6 +1852,9 @@ class SonosSelectorCard extends HTMLElement {
       on("q", (e) => { this._search.q = e.target.value; this._typed(); }, "oninput");
       on("q", (e) => { if (e.key === "Enter") { e.target.blur(); this._typed(true); } }, "onkeydown"); // blur: puts the phone's keyboard away
     }
+    on("services", () => this._openServices());
+    r.querySelectorAll("[data-login]").forEach((el) => (el.onclick = () => this._login(el.dataset.login, el.dataset.s)));
+    r.querySelectorAll("[data-ask]").forEach((el) => (el.onclick = () => { d.ask = el.dataset.ask || null; d.note = null; this._render(); }));
     r.querySelectorAll("[data-to]").forEach((el) => (el.onclick = () => { d.slot = el.dataset.to; this._saveFound(d.item, "slot"); }));
     on("library", () => this._setView("library"));
     on("browse", () => this._setView("browse"));
@@ -1819,7 +1887,7 @@ class SonosSelectorCard extends HTMLElement {
     on("newpic", () => this._newPicture());
     on("origpic", () => this._originalPicture());
     // HA's media browser
-    on("back", () => { if (d.view === "slot") { this._dialog = null; this._openSearch(); } else if (d.stack.length) { d.stack.pop(); this._browse(); } else this._setView(d.view === "browse" ? "library" : "menu"); });
+    on("back", () => { if (d.view === "services") this._openSearch(); else if (d.view === "slot") { this._dialog = null; this._openSearch(); } else if (d.stack.length) { d.stack.pop(); this._browse(); } else this._setView(d.view === "browse" ? "library" : "menu"); });
     r.querySelectorAll(".row[data-k]").forEach((row) => {
       row.onclick = (e) => {
         const it = d.items[+row.dataset.k];

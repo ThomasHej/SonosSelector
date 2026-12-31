@@ -51,6 +51,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ws_jump,
         ws_search,
         ws_about,
+        ws_login,
         ws_get,
         ws_save,
     ):
@@ -299,6 +300,56 @@ async def ws_search(hass: HomeAssistant, connection, msg) -> None:
     args = (msg["text"], setups.tokens)
     if (result := await _run(hass, connection, msg, search.search, *args)) is not None:
         connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "sonos_selector/login",
+        **_ENTITY,
+        vol.Optional("action", default="status"): vol.In(["status", "begin", "finish", "disconnect"]),
+        vol.Optional("service", default="spotify"): vol.In(list(search.LOGINS)),
+    }
+)
+@websocket_api.async_response
+async def ws_login(hass: HomeAssistant, connection, msg) -> None:
+    """Connect a music service for searching, from the card. The login itself never leaves Home Assistant."""
+    if not connection.user.is_admin:
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Only administrators can do this.")
+        return
+    if (setups := hass.data.get(DOMAIN)) is None:
+        connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
+        return
+    service, action, result = msg["service"], msg["action"], {}
+    try:
+        if action == "begin":
+            ip = _speaker_ip(hass, msg["entity_id"])
+            url, code, device = await hass.async_add_executor_job(search.begin_login, ip, service)
+            setups.pending[service] = (ip, code, device)
+            result["url"] = url
+        elif action == "finish":
+            if (begun := setups.pending.get(service)) is None:
+                raise ValueError("not begun")
+            ip, code, device = begun
+            result["done"] = await hass.async_add_executor_job(
+                search.finish_login, ip, service, code, device, setups.tokens
+            )
+            if result["done"]:
+                setups.pending.pop(service, None)
+        elif action == "disconnect":
+            setups.tokens.disconnect(service)
+    except Exception as err:  # noqa: BLE001 - only the type: the text could hold a code
+        setups.pending.pop(service, None)
+        name = search.LOGINS[service][0]
+        _LOGGER.warning("Connecting %s failed: %s", name, type(err).__name__)
+        connection.send_error(msg["id"], "failed", f"Couldn't connect {name}. Please start again.")
+        return
+    offered = search.offered(hass.config.country)
+    result["services"] = [
+        {"id": x, "name": name, "on": setups.tokens.connected(x), "pending": x in setups.pending}
+        for x, (name, _) in search.LOGINS.items()
+        if x in offered or setups.tokens.connected(x)
+    ]
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "sonos_selector/about", **_ENTITY})

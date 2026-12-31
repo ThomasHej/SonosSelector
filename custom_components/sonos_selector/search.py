@@ -270,6 +270,11 @@ def found(ref: str) -> dict | None:
     return _found.get(ref)
 
 
+def offered(country: str | None) -> list[str]:
+    """The services one can connect. YouSee only exists in Denmark."""
+    return [x for x in LOGINS if x != "yousee" or country in (None, "DK")]
+
+
 def begin_login(ip: str, login: str) -> tuple[str, str, str | None]:
     """Start connecting a service: (page to open, and two codes for finish_login)."""
     service = _connect(ip, LOGINS[login][0], Tokens())  # without the old login, if any

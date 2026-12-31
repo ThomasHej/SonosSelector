@@ -52,9 +52,7 @@ class SonosSelectorOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         if (setups := self.hass.data.get(DOMAIN)) is None:
             return self.async_abort(reason="not_loaded")
-        # YouSee only exists in Denmark.
-        offered = [x for x in search.LOGINS if x != "yousee" or self.hass.config.country in (None, "DK")]
-        steps = [*offered, *(f"{x}_off" for x in search.LOGINS if setups.tokens.connected(x))]
+        steps = [*search.offered(self.hass.config.country), *(f"{x}_off" for x in search.LOGINS if setups.tokens.connected(x))]
         return self.async_show_menu(step_id="init", menu_options=["settings", *steps])
 
     def _begin_login(self, login: str, ips: list[str]) -> tuple:
