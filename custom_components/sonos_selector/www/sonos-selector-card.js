@@ -212,7 +212,7 @@ class SonosSelectorCard extends HTMLElement {
     // The queue can be changed in the Sonos app without the track changing.
     clearInterval(this._timer);
     clearInterval(this._clock);
-    this._clock = setInterval(() => { if (this._hass && !document.hidden) { this._tick(); this._readAhead(); } }, 1000);
+    this._clock = setInterval(() => { if (this._hass && !document.hidden) { this._tick(); this._readAhead(); this._checkAbout(); } }, 1000);
     let tick = 0; // less often while nothing plays
     this._timer = setInterval(() => { if (this._hass && !document.hidden && (this._state?.state === "playing" || ++tick % 6 === 0)) this._refreshActive(); }, 10000); } // pick up changes made on other devices
   disconnectedCallback() { this._drag = this._pressing = false; clearInterval(this._timer); clearInterval(this._clock); clearTimeout(this._aheadT); this._aheadKey = null; this._endStart(); this._endPress(); this._closePage(false); window.removeEventListener("sonos-selector-saved", this._onSaved); window.removeEventListener("sonos-selector-player", this._onPlayer); }
@@ -229,6 +229,7 @@ class SonosSelectorCard extends HTMLElement {
     this._checkPress();
     this._checkQueue();
     this._readAhead();
+    this._checkAbout();
     // hass changes on every state update in the house; only redraw when our speakers changed.
     const now = this._all.map((e) => hass.states[e]);
     if (!this._drag && !this._pressing && (!this._dialog || this._liveDialog) && !(this._shown?.length === now.length && now.every((s, i) => s === this._shown[i]))) this._render();
@@ -710,6 +711,23 @@ class SonosSelectorCard extends HTMLElement {
     d.busy = false;
   }
 
+  // The radio service knows more about the program than Home Assistant does. Asked for a new
+  // station, and again when the program may have changed.
+  async _checkAbout() {
+    const s = this._state, at = s?.attributes, b = this._about;
+    if (this._isTile || document.hidden || s?.state !== "playing" || !at.media_channel) return;
+    const key = [this._player, this._source].join("|"), same = b?.key === key;
+    if (same && Date.now() < b.next) return;
+    const w = (this._about = { key, data: same ? b.data : null, next: Date.now() + 300000 });
+    let r = {};
+    try { r = (await this._ws("about")) || {}; } catch (_) {}
+    if (this._about !== w) return;
+    w.next = Date.now() + (r.again || 300) * 1000;
+    const data = r.show || r.text ? { show: r.show || "", text: r.text || "" } : null;
+    if (JSON.stringify(data) === JSON.stringify(w.data)) return;
+    w.data = data;
+    this._redraw();
+  }
   // What plays, as shown on the card.
   _track() {
     const s = this._state, at = s.attributes, live = ["playing", "paused"].includes(s.state), start = this._start, active = this._activeButton();
@@ -717,12 +735,23 @@ class SonosSelectorCard extends HTMLElement {
     const radio = !!at.media_channel, title = /^ZPSTR_/.test(at.media_title || "") ? "" : (at.media_title || station(at.media_channel)).replace(radio ? /\\+\s*$/ : "", "");
     // DR sends "/ Artist - Title"; Home Assistant splits it but keeps the slash.
     const artist = (at.media_artist || "").replace(/^\s*\/\s*/, "");
+    const about = radio && this._about?.key === [this._player, this._source].join("|") ? this._about.data : null;
+    if (about) {
+      const ch = station(at.media_channel), raw = at.media_title || "", { show, text } = about;
+      // Without a song Home Assistant gives the station or the program as the title.
+      const song = raw && ![at.media_channel, ch].includes(raw) && !(show && raw.toLowerCase().endsWith(show.toLowerCase()));
+      return { ...this._pics(live, radio, start, active), live, radio, from: song && show && show !== ch ? `${ch} • ${show}` : ch, title: song ? title : show || ch, artist: song ? artist : text || artist, text: song ? text : "" };
+    }
     const from = radio ? (station(at.media_channel) === title ? "" : station(at.media_channel))
       : active?.p.title || (this._active?.id && isList("link", this._active.id) && this._active.title) || (at.media_playlist || "").replace(/^HA: (.*?)( \(\d+\))?$/, "$1");
+    return { ...this._pics(live, radio, start, active), live, radio, title, artist, from, text: "" };
+  }
+  _pics(live, radio, start, active) {
+    const at = this._state.attributes;
     const cover = !live ? "" : this._cover(!at.entity_picture ? "" : at.entity_picture.startsWith("/") ? this._hass.hassUrl(at.entity_picture) : at.entity_picture, !radio);
     // Without a picture of its own (radio, often), use the one on the button.
     const own = live ? (start ? this._p(start.slot) : active?.p)?.img : null;
-    return { live, radio, title, artist, from, cover, own };
+    return { cover, own };
   }
   // The last cover stays until the next one is loaded. Between two tracks Home Assistant may have
   // none for a moment; without this the button's picture would flash by.
@@ -1325,6 +1354,10 @@ class SonosSelectorCard extends HTMLElement {
         .big .cap { max-width: 100%; line-height: 1.4; }
         .big .cap b { font-size: 1.15em; font-weight: 500; }
         .big .cap div { opacity: .75; }
+        .big.long .pi { width: min(100%, max(120px, calc(100vh - 330px))); }
+        .big.long .cap { max-width: 640px; min-height: 0; overflow-y: auto; }
+        .big .cap div { white-space: pre-line; }
+        .big .cap div + div { margin-top: 8px; font-size: .95em; }
         .gs .vol { margin-left: 0; }
         .tog input:disabled { opacity: .5; cursor: default; }
         .top { position: relative; isolation: isolate; }
@@ -1344,6 +1377,8 @@ class SonosSelectorCard extends HTMLElement {
         .np .l1, .np .l2 { flex: none; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; overflow-wrap: anywhere; line-height: 1.25; }
         .np .l1 { -webkit-line-clamp: 2; margin-top: -3px; font-size: 1.1em; font-weight: 500; }
         .np .l2 { -webkit-line-clamp: 1; font-size: .95em; color: var(--secondary-text-color); }
+        .np .about .l2 { -webkit-line-clamp: 5; }
+        .np .about .sk, .np .about .ln { display: none; }
         .np .sk { height: 32px; margin-top: auto; display: flex; align-items: center; }
         .np .ln { height: 40px; margin-bottom: -6px; display: flex; align-items: center; justify-content: center; }
         .np .cnt { min-width: 48px; gap: 5px; padding: 0 4px; height: 40px; font-size: .95em; font-variant-numeric: tabular-nums; }
@@ -1435,7 +1470,7 @@ class SonosSelectorCard extends HTMLElement {
         ${head}${moving ? `<div class="arr"><div class="hint">Drag a button to move it. Drag its corner to change the size. ✕ deletes what is on it.${this._info ? ` ${this._info.shared ? "Everyone shares these buttons." : "These are your own buttons; other users have theirs."}` : ""}</div>
           ${this.embedded ? "" : `<button class="b" id="undo">Cancel</button><button class="b pri" id="done" ${this._dirty ? "" : "disabled"}>Save</button>`}</div>` : `<div class="l3">${live ? esc(from) : ""}</div><div class="np">
           <button class="art" id="big" ${cover || own ? "" : "disabled"} title="Show large" aria-label="Show the picture large">${icon(radio ? ICONS.radio : ICONS.music, 44)}${cover || own ? `<img id="art" src="${esc(cover || own)}" alt="" decoding="sync">` : ""}</button>
-          <div class="tt">${live ? `<div class="l1">${esc(title)}</div><div class="l2">${esc(artist)}</div>` : ""}
+          <div class="tt ${radio && !skip ? "about" : ""}">${live ? `<div class="l1">${esc(title)}</div><div class="l2">${esc(artist)}</div>` : ""}
           <div class="sk">${live ? this._seekHtml() : ""}</div>
           <div class="ln">${skip ? `<button class="ib" id="pv" title="Previous track" aria-label="Previous track">${icon(ICONS.prev, 26)}</button>
               ${inQueue ? `<button class="cnt" id="queue" title="Show all tracks" aria-label="Track ${at.queue_position} of ${at.queue_size}, show all">${at.queue_position}/${at.queue_size}${icon(ICONS.list, 18)}</button>` : ""}
@@ -1583,8 +1618,9 @@ class SonosSelectorCard extends HTMLElement {
   _dialogHtml() {
     if (this._dialog.view === "cover") {
       const t = this._track();
-      return `<div class="ov big" id="ov" role="dialog" aria-modal="true" aria-label="${esc(t.title)}, close" tabindex="0"><div class="pi">${icon(ICONS.music, 80)}${t.cover || t.own ? `<img id="bigart" src="${esc(t.cover || t.own)}" alt="" decoding="sync">` : ""}</div>
-        <div class="cap"><b>${esc(t.title)}</b><div>${esc(t.artist)}</div></div></div>`;
+      const long = t.radio && (t.text || t.artist.length > 80);
+      return `<div class="ov big ${long ? "long" : ""}" id="ov" role="dialog" aria-modal="true" aria-label="${esc(t.title)}, close" tabindex="0"><div class="pi">${icon(ICONS.music, 80)}${t.cover || t.own ? `<img id="bigart" src="${esc(t.cover || t.own)}" alt="" decoding="sync">` : ""}</div>
+        <div class="cap"><b>${esc(t.title)}</b><div>${esc(t.artist)}</div>${t.radio && t.from ? `<div>${esc(t.from)}${t.text ? `\n${esc(t.text)}` : ""}</div>` : ""}</div></div>`;
     }
     const d = this._dialog, p = this._p(d.slot), f = d.form;
     const title = d.view === "group" ? "Group speakers" : d.view === "queue" ? `${this._track().from || "Queue"}${d.tracks ? ` (${d.tracks.length})` : ""}` : d.view === "browse" ? d.stack[d.stack.length - 1]?.title || "More sources"

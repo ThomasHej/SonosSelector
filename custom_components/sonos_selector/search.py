@@ -11,7 +11,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, wait
 import logging
 import threading
-from urllib.parse import quote
+import time
+from urllib.parse import parse_qs, quote, unquote
 from xml.sax.saxutils import escape
 
 _LOGGER = logging.getLogger(__name__)
@@ -245,3 +246,48 @@ def finish_login(ip: str, code: str, device: str | None, tokens: Tokens) -> bool
         raise
     tokens.replace({**tokens.data, **fresh.data})
     return True
+
+
+# What radio services told about their stations: when to ask again, and the answer.
+_programs: dict[str, tuple[float, dict]] = {}
+ASK_AGAIN = 300  # seconds
+
+
+def about(ip: str, tokens: Tokens) -> dict:
+    """Tell which program the radio station sends now: show, text, and again (seconds until it may change).
+
+    Home Assistant only has what the speaker says, cut at the first comma. The service itself has
+    the whole name and a description. Empty when it isn't a station from a service that tells.
+    """
+    import soco
+    from soco.music_services import MusicService
+
+    speaker = soco.SoCo(ip)
+    speaker = speaker.group.coordinator if speaker.group else speaker
+    uri = speaker.avTransport.GetMediaInfo([("InstanceID", 0)])["CurrentURI"] or ""
+    scheme, _, rest = uri.partition(":")
+    item, _, query = rest.partition("?")
+    if not scheme.startswith("x-sonosapi-") or not item:
+        return {}
+    key = f"{item}?{(sid := parse_qs(query).get('sid', [''])[0])}"
+    until, result = _programs.get(key, (0, {}))
+    if until <= time.monotonic():
+        result, wait_for = {}, ASK_AGAIN
+        try:
+            known = MusicService.get_all_music_services_names()
+            name = next((n for n in RADIO if n in known and str(MusicService.get_data_for_name(n)["Id"]) == sid), None)
+            if name:
+                data = _service(ip, name, tokens).get_media_metadata(unquote(item)) or {}
+                stream = data.get("streamMetadata") or {}
+                place = " • ".join(filter(None, (_text(data.get("genre")), _text(stream.get("subtitle")))))
+                result = {"show": _text(stream.get("currentShow")), "text": _text(stream.get("description")) or place}
+                left = _text(stream.get("secondsRemaining"))
+                if left.isdigit():  # a program may end a little later than planned
+                    wait_for = min(max(int(left) + 5, 30), ASK_AGAIN)
+        except Exception as err:  # noqa: BLE001 - the card then shows what Home Assistant knows
+            _LOGGER.debug("No program for %s: %r", uri, err)
+        until = time.monotonic() + wait_for
+        if len(_programs) > 200:
+            _programs.clear()
+        _programs[key] = (until, result)
+    return {**result, "again": max(1, round(until - time.monotonic()))}

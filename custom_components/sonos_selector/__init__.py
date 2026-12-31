@@ -50,6 +50,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ws_ahead,
         ws_jump,
         ws_search,
+        ws_about,
         ws_get,
         ws_save,
     ):
@@ -297,6 +298,17 @@ async def ws_search(hass: HomeAssistant, connection, msg) -> None:
         return
     args = (msg["text"], setups.tokens)
     if (result := await _run(hass, connection, msg, search.search, *args)) is not None:
+        connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "sonos_selector/about", **_ENTITY})
+@websocket_api.async_response
+async def ws_about(hass: HomeAssistant, connection, msg) -> None:
+    """Tell which program the radio sends."""
+    if (setups := hass.data.get(DOMAIN)) is None:
+        connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
+        return
+    if (result := await _run(hass, connection, msg, search.about, setups.tokens)) is not None:
         connection.send_result(msg["id"], result)
 
 

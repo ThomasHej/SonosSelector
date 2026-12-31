@@ -68,7 +68,8 @@ that is what plays the music. Everyone who uses the card searches with this Spot
   - What is playing: the playlist or station, cover, title and artist. Tap the cover to see it large. The small slider below
     the names follows the track; drag it to move in the track.
     Tap the position in the queue (`3/10`) for the whole list, and tap a track there to play it. The arrows skip back and forward.
-    Radio shows the current song when the station sends it, otherwise the program.
+    Radio shows the current song when the station sends it, otherwise the program and what it is about, if the radio service
+    tells (DR LYD does). Tap the cover to read all of it.
   - Play/pause and volume. The icon shows the state: a yellow play icon while playing, a blue pause icon when paused. After a
     press it is gray until the speaker has done it. If a speaker was muted elsewhere, using any of these unmutes it.
 
