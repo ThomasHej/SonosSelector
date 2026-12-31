@@ -934,8 +934,26 @@ class SonosSelectorCard extends HTMLElement {
     }
   }
 
+  // Follows the slider while it is dragged. One request at a time, so a slow speaker only skips
+  // values in between and always ends at the last one.
+  async _setVolume(e, value) {
+    const all = (this._vols = this._vols || {}), v = (all[e] = all[e] || {});
+    v.value = value;
+    // Show the chosen value until Home Assistant has caught up; it still reports older ones.
+    const settle = () => { if (this._drag || v.busy) { v.timer = setTimeout(settle, 500); return; } delete all[e]; this._redraw(); };
+    clearTimeout(v.timer);
+    v.timer = setTimeout(settle, 2000);
+    if (v.busy) return;
+    v.busy = true;
+    while (v.sent !== v.value) {
+      v.sent = v.value;
+      try { await this._hass.callService("media_player", "volume_set", { entity_id: e, volume_level: v.sent / 100 }); } catch (_) { break; }
+      await new Promise((ok) => setTimeout(ok, 100));
+    }
+    v.busy = false;
+  }
   _volHtml(e) {
-    const vol = Math.round((this._hass.states[e].attributes.volume_level || 0) * 100);
+    const vol = this._vols?.[e]?.value ?? Math.round((this._hass.states[e].attributes.volume_level || 0) * 100);
     return `<input class="rng" data-vol="${esc(e)}" type="range" min="0" max="100" value="${vol}" style="--v:${vol}%" aria-label="Volume of ${esc(this._name(e))}">`;
   }
   _groupHtml() {
@@ -1155,9 +1173,10 @@ class SonosSelectorCard extends HTMLElement {
     ["pointerup", "pointercancel"].forEach((ev) => v.addEventListener(ev, () => setTimeout(() => (this._drag = false))));
     v.addEventListener("input", () => {
       v.style.setProperty("--v", v.value + "%");
+      this._setVolume(v.dataset.vol, +v.value);
     });
     v.addEventListener("change", () => {
-      this._hass.callService("media_player", "volume_set", { entity_id: v.dataset.vol, volume_level: v.value / 100 });
+      this._setVolume(v.dataset.vol, +v.value);
       this._drag = false;
     });
     });
