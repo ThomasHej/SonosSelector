@@ -63,10 +63,14 @@ window (or *Settings → Devices & services → Sonos Selector → Configure*). 
   elsewhere, for example in the Sonos app (checked every 10 seconds while playing).
 - **Several speakers:** edit the card and pick them under *More speakers*. They all use the buttons of the first
   speaker. Tap the room name at the top right to choose which one the card controls; every device remembers its own choice.
-  *Group speakers* in the same list makes them play together and has a volume slider for each.
+  The list shows what each one plays.
+- **Groups:** *Groups* at the bottom of that list makes a group: choose the leading speaker, whose music the group plays, and
+  who plays along. The group then stays in the list, for example *A*, *B* and *A + B*. Choosing *A + B* makes them play together;
+  choosing *A* or *B* splits the group. The volume slider changes all of them; *Groups* has one for each.
+  A group made in the Sonos app shows up too, and *Keep* makes it stay. The groups are the same for everyone.
 - After a tap, the button shows a spinner and play/pause is gray until the new music plays.
 - Above the buttons, on a faded large version of the cover:
-  - The title, and the room. Tap the room to choose another speaker or to group them.
+  - The title, and the room. Tap the room to choose another speaker or group.
   - What is playing: the playlist or station, cover, title and artist. Tap the cover to see it large. The small slider below
     the names follows the track; drag it to move in the track.
     Tap the position in the queue (`3/10`) for the whole list, and tap a track there to play it. The arrows skip back and forward.

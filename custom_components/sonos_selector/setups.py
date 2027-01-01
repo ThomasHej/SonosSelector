@@ -195,6 +195,20 @@ class Setups:
             gone = {entity_id: left for entity_id, names in before.items() if (left := names - used)}
         return gone
 
+    # ---- groups one can choose as if they were a speaker: lists of entities, the leading one first ----
+
+    @property
+    def groups(self) -> list[list[str]]:
+        return self._data.get("groups", [])
+
+    async def async_set_group(self, user, members: list[str], keep: bool) -> None:
+        """Keep a group or forget it. The same speakers with another leader replace the old one."""
+        if not self.can_edit(user):
+            raise NotAllowed("Only administrators can change the groups.")
+        left = [g for g in self.groups if set(g) != set(members)]
+        self._data["groups"] = [*left, members] if keep else left
+        await self._save()
+
     # ---- what the last tapped button started, so every device can mark it ----
 
     @callback

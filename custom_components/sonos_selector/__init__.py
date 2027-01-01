@@ -52,6 +52,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ws_search,
         ws_about,
         ws_login,
+        ws_group,
         ws_get,
         ws_save,
     ):
@@ -382,7 +383,7 @@ async def ws_active(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
         return
     setup = setups.current(msg.get("buttons", entity_id), connection.user.id)
-    result = {"id": None, "button": None, "title": "", "started": False, "v": setup["v"] if setup else None}
+    result = {"id": None, "button": None, "title": "", "started": False, "v": setup["v"] if setup else None, "groups": setups.groups}
     if started := setups.all_playing(entity_id):
         result["started"] = True
         try:
@@ -393,6 +394,31 @@ async def ws_active(hass: HomeAssistant, connection, msg) -> None:
         except Exception as err:  # noqa: BLE001 - speaker is off or busy
             _LOGGER.debug("Can't tell what %s plays: %r", entity_id, err)
     connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "sonos_selector/group",
+        **_ENTITY,
+        vol.Required("members"): vol.All([str], vol.Length(min=2, max=32), vol.Unique()),
+        vol.Required("keep"): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_group(hass: HomeAssistant, connection, msg) -> None:
+    """Keep a group of speakers as a choice, or forget it. Doesn't change how they play."""
+    if not all(connection.user.permissions.check_entity(e, POLICY_CONTROL) for e in msg["members"]):
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Unauthorized")
+        return
+    if (setups := hass.data.get(DOMAIN)) is None:
+        connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
+        return
+    try:
+        await setups.async_set_group(connection.user, msg["members"], msg["keep"])
+    except NotAllowed as err:
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, str(err))
+        return
+    connection.send_result(msg["id"], {"groups": setups.groups})
 
 
 @callback
