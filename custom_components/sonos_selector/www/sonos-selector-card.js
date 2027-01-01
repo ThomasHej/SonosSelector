@@ -242,7 +242,16 @@ class SonosSelectorCard extends HTMLElement {
 
   get _key() { return this._config.entity; }
   // The card can control several speakers. They all use the buttons of the first one.
-  get _speakers() { return [...new Set([this._config.entity, ...[].concat(this._config.others || [])])].filter((e) => e && this._hass.states[e]); }
+  get _speakers() { return [...new Set([this._config.entity, ...[].concat(this._config.others || []), ...(this._config.pick ? [] : this._found())])].filter((e) => e && this._hass.states[e]); }
+  // Every Sonos speaker in Home Assistant, by name. Not those it only remembers: they may be long gone.
+  _found() {
+    const all = this._hass.entities;
+    if (!this._sonos || this._foundIn !== all) { // the list of all entities is long, and only replaced when one of them changes
+      this._foundIn = all;
+      this._sonos = Object.keys(all || {}).filter((e) => e.startsWith("media_player.") && all[e].platform === "sonos" && !all[e].hidden);
+    }
+    return this._sonos.filter((e) => this._hass.states[e] && !this._hass.states[e].attributes.restored).sort((a, b) => this._name(a).localeCompare(this._name(b)));
+  }
   get _player() {
     const all = this._speakers;
     if (this._chosen === undefined) { try { this._chosen = localStorage.getItem("sonos-selector-player:" + this._config.entity); } catch (_) { this._chosen = null; } }
@@ -2044,16 +2053,16 @@ class SonosSelectorCardEditor extends HTMLElement {
   _draw() {
     if (!this._form) {
       this._form = document.createElement("ha-form");
-      this._form.computeLabel = (s) => ({ entity: "Sonos player", others: "More speakers (optional)", title: "Title (optional)",
+      this._form.computeLabel = (s) => ({ entity: "Sonos player", pick: "Only show the speakers I choose", others: "More speakers (optional)", title: "Title (optional)",
         button: "Show as button", icon: "Icon (optional)", cover: "Show the cover while music plays" }[s.name]);
-      this._form.computeHelper = (s) => ({ others: "Choose between them in the list at the top. They use the same buttons, and can be grouped.",
+      this._form.computeHelper = (s) => ({ pick: "Otherwise all your Sonos speakers are in the list at the top, also new ones. They use the same buttons, and can be grouped.",
         button: "A small button that opens the player on the whole screen. Hold it to play or pause.",
         icon: "Without an icon it shows moving bars while music plays, and a pause sign when not." }[s.name]);
       this._form.addEventListener("value-changed", (e) => {
         const config = { ...e.detail.value };
         if (config.entity !== this._config.entity) delete config.layout; // it was made for the other speaker's buttons
         if (!config.others?.length) delete config.others;
-        ["button", "icon", "cover"].forEach((k) => { if (!config[k]) delete config[k]; });
+        ["pick", "button", "icon", "cover"].forEach((k) => { if (!config[k]) delete config[k]; });
         this._emit(config);
       });
       this.appendChild(this._form);
@@ -2069,12 +2078,14 @@ class SonosSelectorCardEditor extends HTMLElement {
       this._layout.style.cssText = "display:block;max-width:420px;margin:16px auto 0";
       this.appendChild(this._layout);
     }
-    const tile = !!this._config.button;
-    if (this._tile !== tile) {
+    const tile = !!this._config.button, pick = !!this._config.pick;
+    if (this._tile !== tile || this._pick !== pick) {
       this._tile = tile;
+      this._pick = pick;
       this._form.schema = [
         { name: "entity", required: true, selector: { entity: { domain: "media_player", integration: "sonos" } } },
-        { name: "others", selector: { entity: { domain: "media_player", integration: "sonos", multiple: true } } },
+        { name: "pick", selector: { boolean: {} } },
+        ...(pick ? [{ name: "others", selector: { entity: { domain: "media_player", integration: "sonos", multiple: true } } }] : []),
         { name: "title", selector: { text: {} } },
         { name: "button", selector: { boolean: {} } },
         ...(tile ? [{ name: "icon", selector: { icon: {} } }, { name: "cover", selector: { boolean: {} } }] : []),

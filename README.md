@@ -61,8 +61,8 @@ window (or *Settings → Devices & services → Sonos Selector → Configure*). 
 - The button whose music is playing has a glowing yellow frame and moving bars in the corner. When paused, the frame stays
   with a pause icon, because play continues the same music. It goes away when the queue or station is changed
   elsewhere, for example in the Sonos app (checked every 10 seconds while playing).
-- **Several speakers:** edit the card and pick them under *More speakers*. They all use the buttons of the first
-  speaker. Tap the room name at the top right to choose which one the card controls; every device remembers its own choice.
+- **Several speakers:** all your Sonos speakers are in the list at the top right, also new ones. To leave some out, edit the
+  card, switch on *Only show the speakers I choose* and pick them. They all use the buttons of the card's own speaker. Tap the room name at the top right to choose which one the card controls; every device remembers its own choice.
   The list shows what each one plays.
 - **Groups:** *Groups* at the bottom of that list makes a group: choose the leading speaker, whose music the group plays, and
   who plays along. The group then stays in the list, for example *A*, *B* and *A + B*. Choosing *A + B* makes them play together;
