@@ -326,6 +326,7 @@ def finish_login(ip: str, login: str, code: str, device: str | None, tokens: Tok
 # YouSee tracks by number: what they are called, and the web address of their cover.
 _names: dict[str, tuple[str, str, str]] = {}
 _artwork: dict[str, str] = {}
+_nothing: dict[str, float] = {}  # not found: when to try again
 
 
 def _yousee_number(uri: str) -> str | None:
@@ -349,6 +350,36 @@ def unnamed(uri: str) -> bool:
     return number is not None and number not in _names and number not in _artwork
 
 
+def _bare(title: str) -> str:
+    """Without what comes after: "Help! - Remastered 2009", "Jolene (Live)". YouSee finds nothing with it."""
+    return re.split(r"\s+[-–]\s+|\s*[(\[]", title, maxsplit=1)[0].strip() or title
+
+
+def _look_up(ip: str, number: str) -> str | None:
+    """Search YouSee for the cover of a track by its name."""
+    title, artist, album = _names[number]
+    service = _service(ip, YOUSEE, Tokens())
+
+    def ask(category: str, text: str) -> list[dict]:
+        return [x for i in service.search(category, text.strip()[:100], count=50) if (x := _yousee(service, i))]
+
+    def same(a: str, b: str) -> bool:
+        return a.casefold() == b.casefold()
+
+    songs: list[dict] = []
+    for text in dict.fromkeys((f"{_bare(title)} {artist}", f"{title} {artist}", f"{_bare(title)} {_bare(album)}")):
+        songs += ask("tracks", text)  # _yousee keeps the covers of all it finds
+        if number in _artwork:
+            return _artwork[number]
+    # Not every track can be found. Its album has the same cover.
+    if album:
+        for x in ask("albums", f"{_bare(album)} {artist}"):
+            if same(x["title"], album) and (same(x["sub"], artist) or "various" in x["sub"].lower() or not x["sub"]) and x["thumb"]:
+                return x["thumb"]
+    # The same song by the same artist, from another edition.
+    return next((x["thumb"] for x in songs if x["thumb"] and artist and same(x["sub"], artist) and same(_bare(x["title"]), _bare(title))), None)
+
+
 def artwork(ip: str, uri: str, size: int) -> str | None:
     """Web address of a track's cover, for tracks whose cover the speakers can't give (YouSee: always 404).
 
@@ -356,18 +387,14 @@ def artwork(ip: str, uri: str, size: int) -> str | None:
     """
     if (number := _yousee_number(uri)) is None:
         return None
-    if number not in _artwork and number in _names:
-        title, artist, album = _names[number]
-        for text in dict.fromkeys(f"{title} {x}".strip()[:100] for x in (artist, album, "")):
-            try:
-                service = _service(ip, YOUSEE, Tokens())
-                for item in service.search("tracks", text, count=50):
-                    _yousee(service, item)  # keeps the covers of all it found
-            except Exception as err:  # noqa: BLE001 - then without a picture
-                _LOGGER.debug("No cover for %s: %s", title, type(err).__name__)
-                return None
-            if number in _artwork:
-                break
+    if number not in _artwork and number in _names and _nothing.get(number, 0) < time.monotonic():
+        try:
+            if url := _look_up(ip, number):
+                _artwork[number] = url
+            else:
+                _nothing[number] = time.monotonic() + 3600
+        except Exception as err:  # noqa: BLE001 - then without a picture
+            _LOGGER.debug("No cover for %s: %s", _names[number][0], type(err).__name__)
     url = _artwork.get(number)
     return url.replace("/256x256", f"/{size}x{size}") if url else None
 
