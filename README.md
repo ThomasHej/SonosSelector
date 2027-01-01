@@ -63,11 +63,14 @@ window (or *Settings → Devices & services → Sonos Selector → Configure*). 
   elsewhere, for example in the Sonos app (checked every 10 seconds while playing).
 - **Several speakers:** all your Sonos speakers are in the list at the top right, also new ones. To leave some out, edit the
   card, switch on *Only show the speakers I choose* and pick them. They all use the buttons of the card's own speaker. Tap the room name at the top right to choose which one the card controls; every device remembers its own choice.
-  The list shows what each one plays.
-- **Groups:** *Groups* at the bottom of that list makes a group: choose the leading speaker, whose music the group plays, and
-  who plays along. The group then stays in the list, for example *A*, *B* and *A + B*. Choosing *A + B* makes them play together;
-  choosing *A* or *B* splits the group. The volume slider changes all of them; *Groups* has one for each.
-  A group made in the Sonos app shows up too, and *Keep* makes it stay. The groups are the same for everyone.
+  The list shows what each one plays: the playlist or station, and the track.
+- **Groups:** *Groups* at the bottom of that list shows your groups. *New group* makes one: choose the leading speaker, whose
+  music the group plays, and who plays along, and give it a name such as *Party* if you like. The group then stays in the
+  list, for example *A*, *B* and *A + B*. Choosing the group makes them play together; choosing *A* or *B* splits it.
+  Tap a group in *Groups* to change its name and speakers, set the volume of each one, or delete it. The music goes on
+  while you change a group that plays. The volume slider on the card changes all of them.
+  A group made in the Sonos app shows up too, and *Save* in *Groups* makes it stay. The groups are the same for everyone.
+- **Several devices:** changes to buttons and groups show up at once on all devices that have the card open.
 - After a tap, the button shows a spinner and play/pause is gray until the new music plays.
 - Above the buttons, on a faded large version of the cover:
   - The title, and the room. Tap the room to choose another speaker or group.

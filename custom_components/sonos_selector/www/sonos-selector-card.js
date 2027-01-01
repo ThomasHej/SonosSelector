@@ -22,6 +22,9 @@ const ICONS = {
 const ON = "#d98332"; // the button while music plays
 const icon = (p, s = 24) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24"><path fill="currentColor" d="${p}"/></svg>`;
 const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+// A playlist's name without what was added to the ones made here.
+const listName = (s) => (s || "").replace(/^HA: (.*?)( \(\d+\))?$/, "$1");
+const isListId = (id) => isList("link", id) || id.startsWith("x-rincon-cpcontainer:");
 const BARS = `<div class="eq"><i></i><i></i><i></i></div>`; // moves while music plays
 // Bars and how they move. The negative delay keeps them in step when something is drawn again.
 const barsCss = () => `
@@ -190,7 +193,7 @@ class SonosSelectorCard extends HTMLElement {
       this._dialog = this._pic = null;
       this._err = null;
     }
-    if (this._config && this._config.entity !== config.entity) this._chosen = undefined;
+    if (this._config && this._config.entity !== config.entity) { this._chosen = undefined; this._unwatch(); }
     this._endStart();
     this._endPress();
     this._closePage();
@@ -215,18 +218,20 @@ class SonosSelectorCard extends HTMLElement {
     window.addEventListener("focus", this._onBack);
     window.addEventListener("sonos-selector-player", this._onPlayer);
     // The queue can be changed in the Sonos app without the track changing.
+    this._watch();
     clearInterval(this._timer);
     clearInterval(this._clock);
     this._clock = setInterval(() => { if (this._hass && !document.hidden) { this._tick(); this._readAhead(); this._checkAbout(); } }, 1000);
     let tick = 0; // less often while nothing plays
-    this._timer = setInterval(() => { if (this._hass && !document.hidden && (this._state?.state === "playing" || ++tick % 6 === 0)) this._refreshActive(); }, 10000); } // pick up changes made on other devices
-  disconnectedCallback() { this._drag = this._pressing = false; clearInterval(this._timer); clearInterval(this._clock); clearTimeout(this._aheadT); this._aheadKey = null; this._endStart(); this._endPress(); this._closePage(false); window.removeEventListener("sonos-selector-saved", this._onSaved); document.removeEventListener("visibilitychange", this._onBack); window.removeEventListener("focus", this._onBack); window.removeEventListener("sonos-selector-player", this._onPlayer); }
+    this._timer = setInterval(() => { this._watch(); if (this._hass && !document.hidden && (this._state?.state === "playing" || ++tick % 6 === 0)) this._refreshActive(); }, 10000); } // pick up changes made on other devices
+  disconnectedCallback() { this._unwatch(); this._drag = this._pressing = false; clearInterval(this._timer); clearInterval(this._clock); clearTimeout(this._aheadT); this._aheadKey = null; this._endStart(); this._endPress(); this._closePage(false); window.removeEventListener("sonos-selector-saved", this._onSaved); document.removeEventListener("visibilitychange", this._onBack); window.removeEventListener("focus", this._onBack); window.removeEventListener("sonos-selector-player", this._onPlayer); }
   getCardSize() { return this._config?.button ? 2 : 5; }
   getGridOptions() { return this._config?.button ? { columns: 3, rows: 2, min_columns: 2, min_rows: 1 } : {}; }
 
   set hass(hass) {
     this._hass = hass;
     if (this._page) this._page.card.hass = hass;
+    this._watch();
     if (!this._loaded) { this._loaded = true; this._loadPresets(); }
     const a = this._state?.attributes, playing = [this._player, a?.group_members, this._state?.state, a?.media_content_id, a?.queue_size, a?.media_channel].join("|");
     if (playing !== this._playingKey) { this._playingKey = playing; this._refreshActive(); }
@@ -264,10 +269,12 @@ class SonosSelectorCard extends HTMLElement {
   // Also those grouped with ours in the Sonos app.
   get _all() { return [...new Set([...this._speakers, ...this._group()])].filter((e) => this._hass.states[e]); }
   _name(e) { return this._hass.states[e]?.attributes.friendly_name || e.replace("media_player.", ""); }
-  _label(list) { return list.map((e) => this._name(e)).join(" + "); }
+  _names(list) { return list.map((e) => this._name(e)).join(" + "); }
+  // The name given to these speakers as a group, or else their own names.
+  _label(list) { return (list.length > 1 && this._groups?.find((g) => sameSet(g.members, list))?.name) || this._names(list); }
   // What can be chosen: every speaker alone, the groups that are kept, and those made elsewhere.
   get _choices() {
-    const all = this._speakers, kept = (this._groups || []).filter((g) => g.every((e) => all.includes(e)));
+    const all = this._speakers, kept = (this._groups || []).map((g) => g.members).filter((g) => g.every((e) => all.includes(e)));
     const now = all.map((e) => this._group(e)).filter((g, i, a) => g.length > 1 && a.findIndex((x) => sameSet(x, g)) === i && !kept.some((k) => sameSet(k, g)));
     return [...all.map((e) => ({ list: [e] })), ...kept.map((list) => ({ list, kept: true })), ...now.map((list) => ({ list }))];
   }
@@ -279,12 +286,36 @@ class SonosSelectorCard extends HTMLElement {
     const radio = !!at.media_channel, title = /^ZPSTR_/.test(at.media_title || "") ? "" : at.media_title || "";
     return [(title || station(at.media_channel)).replace(radio ? /\\+\s*$/ : "", ""), (at.media_artist || "").replace(/^\s*\/\s*/, "")].filter(Boolean).join(" · ");
   }
-  // Name, and what plays with moving bars. A speaker in a group says so instead.
-  _whoHtml(list) {
-    const off = list.some((e) => !this._hass.states[e] || this._hass.states[e].state === "unavailable"), now = this._isNow(list), group = this._group(list[0]);
-    const on = now && this._hass.states[list[0]]?.state === "playing";
-    const text = off ? "Not available" : now ? this._what(list[0]) : list.length === 1 ? `In ${this._label(group)}` : "";
-    return `<span class="who"><b>${esc(this._label(list))}</b>${text ? `<small>${esc(text)}</small>` : ""}</span>${list.length > 1 ? icon(ICONS.link, 18) : ""}${on ? `<div class="on">${BARS}</div>` : ""}`;
+  // The playlist or station it comes from.
+  _from(e) {
+    const at = this._hass.states[e]?.attributes || {};
+    if (e === this._player) return this._track().from;
+    if (at.media_channel) { const ch = station(at.media_channel); return this._what(e).startsWith(ch) ? "" : ch; }
+    return this._lists?.[e]?.title || listName(at.media_playlist);
+  }
+  // Home Assistant doesn't always know the name of a list that a button or a search started. Ask while it is shown.
+  _readLists() {
+    if (!this._menu && this._dialog?.view !== "group") return;
+    const lists = (this._lists = this._lists || {});
+    for (const e of new Set(this._speakers.map((x) => this._group(x)[0]))) {
+      const s = this._hass.states[e], at = s?.attributes;
+      if (e === this._player || s?.state !== "playing" || at.media_channel) continue;
+      const key = [at.media_content_id, at.queue_size, this._played].join("|");
+      if (lists[e]?.key === key) continue;
+      const w = (lists[e] = { key, title: "" });
+      this._ws("active", { buttons: this._config.entity }, e).then((r) => {
+        const title = (r.id && (this._buttons.find((b) => b.p?.id === r.id)?.p.title || (isListId(r.id) && r.title))) || "";
+        if (lists[e] === w && w.title !== title) { w.title = title; this._redraw(); }
+      }).catch(() => {});
+    }
+  }
+  // Name, playlist and track, with moving bars. In the list, a speaker in a group only says so.
+  // Without the name: what it plays, also in a group.
+  _whoHtml(list, { name = true, single = false } = {}) {
+    const off = list.some((e) => !this._hass.states[e] || this._hass.states[e].state === "unavailable"), group = this._group(list[0]), now = single || this._isNow(list);
+    const on = !off && now && this._hass.states[list[0]].state === "playing", many = list.length > 1, lead = this._hass.states[group[0]] ? group[0] : list[0];
+    const lines = [many && this._label(list) !== this._names(list) && this._names(list), ...(off ? ["Not available"] : on ? [this._from(lead), this._what(lead)] : now ? [] : many ? [] : [`In ${this._label(group)}`])].filter(Boolean);
+    return `<span class="who">${name ? `<b><span>${esc(this._label(list))}</span>${many ? icon(ICONS.link, 18) : ""}</b>` : ""}${lines.map((t) => `<small>${esc(t)}</small>`).join("")}</span>${on ? `<div class="on">${BARS}</div>` : ""}`;
   }
   // A speaker alone or a group. Groups are made when chosen, and split when one of them is chosen alone.
   _select(list) {
@@ -292,16 +323,21 @@ class SonosSelectorCard extends HTMLElement {
     const e = this._isNow(list) ? this._group(list[0])[0] : list[0], stay = this._isNow(list) && e === this._player;
     this._menu = false;
     if (stay) { this._render(); return; }
-    this._chosen = e;
-    try { localStorage.setItem("sonos-selector-player:" + this._config.entity, e); } catch (_) {}
-    window.dispatchEvent(new CustomEvent("sonos-selector-player", { detail: { key: this._key, player: e, from: this } }));
+    this._point(e);
     const done = this._isNow(list) ? null : this._regroup(list);
     this._switched();
     return done;
   }
-  _regroup(list) {
+  // Control this speaker from now on, on this device.
+  _point(e) {
+    this._chosen = e;
+    try { localStorage.setItem("sonos-selector-player:" + this._config.entity, e); } catch (_) {}
+    window.dispatchEvent(new CustomEvent("sonos-selector-player", { detail: { key: this._key, player: e, from: this } }));
+  }
+  // Old: the group these speakers replace while it plays.
+  _regroup(list, old) {
     const m = (this._moving = { list });
-    m.done = this._regroupNow(list).catch((x) => x.message || String(x)).then((err) => {
+    m.done = this._regroupNow(list, old).catch((x) => x.message || String(x)).then((err) => {
       this._moving = null;
       this._playingKey = undefined;
       if (err) this._err = `Couldn't change the group: ${err}`;
@@ -310,10 +346,22 @@ class SonosSelectorCard extends HTMLElement {
     });
     return m.done;
   }
-  async _regroupNow(list) {
-    const first = list[0], call = (what, data) => this._hass.callService("media_player", what, data);
+  async _regroupNow(list, old) {
+    const call = (what, data) => this._hass.callService("media_player", what, data);
     const until = async (test) => { for (let i = 0; i < 60 && !test(); i++) await new Promise((ok) => setTimeout(ok, 200)); return test(); };
-    const now = this._group(first), alone = (e) => this._group(e).length === 1;
+    const alone = (e) => this._group(e).length === 1;
+    let first = list[0];
+    const stay = old ? this._group(old[0]).filter((e) => list.includes(e)) : [];
+    if (stay.length) { // the music goes on with those who stay, also when the leading speaker leaves
+      const out = this._group(old[0]).filter((e) => !list.includes(e));
+      if (out.length) {
+        await call("unjoin", { entity_id: out });
+        if (!(await until(() => out.every(alone) && sameSet(this._group(stay[0]), stay)))) return `${this._names(out)} didn't leave.`;
+      }
+      first = this._group(stay[0])[0];
+      list = [first, ...list.filter((e) => e !== first)];
+    }
+    const now = this._group(first);
     // The leading speaker keeps its music. Whoever follows leaves: a speaker that isn't wanted here,
     // and the wanted ones that are in another group.
     const leave = list.length === 1 ? now.slice(1)
@@ -337,26 +385,71 @@ class SonosSelectorCard extends HTMLElement {
     this._render();
   }
   // ---- the window with the groups ----
-  async _keep(list, keep) {
+  async _keep(list, keep, more = {}) {
     const d = this._dialog;
     d.busy = true; d.error = null;
     this._render();
     let ok = false;
-    try { this._groups = (await this._ws("group", { members: list, keep })).groups; ok = true; } catch (x) { d.error = x.message || String(x); }
+    try { this._groups = (await this._ws("group", { members: list, keep, ...more })).choices; ok = true; } catch (x) { d.error = x.message || String(x); }
     d.busy = false;
     if (this._dialog === d) this._render();
     return ok;
   }
-  async _createGroup() {
-    const d = this._dialog, list = [d.make.first, ...this._speakers.filter((e) => e !== d.make.first && d.make.on[e])];
-    if (!(await this._keep(list, true)) || this._dialog !== d) return;
-    this._dialog = null;
-    this._select(list);
+  _members(m) { return [m.first, ...this._speakers.filter((e) => e !== m.first && m.on[e])]; }
+  // The form for a new group, or for this one.
+  _editGroup(list) {
+    const d = this._dialog, kept = !!list && !!this._groups?.some((g) => sameSet(g.members, list));
+    d.make = { old: list || null, kept, first: list ? list[0] : this._player, on: Object.fromEntries((list || []).map((e) => [e, true])), name: list && this._label(list) !== this._names(list) ? this._label(list) : "" };
+    d.error = this._err = null;
     this._render();
   }
-  async _deleteGroup(list) {
-    const now = this._isNow(list), first = this._group(list[0])[0];
-    if ((await this._keep(list, false)) && now) await this._regroup([first]);
+  async _saveGroup() {
+    const d = this._dialog, m = d.make, list = this._members(m), now = m.old && this._isNow(m.old);
+    if (!(await this._keep(list, true, { name: m.name.trim(), ...(m.old ? { old: m.old } : {}) })) || this._dialog !== d) return;
+    if (!m.old) {
+      this._dialog = null;
+      this._select(list);
+    } else {
+      d.make = null;
+      if (now && !sameSet(m.old, list)) {
+        if (m.old.includes(this._player) && !list.includes(this._chosen)) this._point(list[0]);
+        this._regroup(list, m.old);
+      }
+    }
+    this._render();
+  }
+  async _deleteGroup() {
+    const d = this._dialog, list = d.make.old, now = this._isNow(list), first = this._group(list[0])[0];
+    if (!(await this._keep(list, false)) || this._dialog !== d) return;
+    d.make = null;
+    if (now) this._regroup([first]);
+    this._render();
+  }
+
+  // ---- changes made on other devices ----
+  // Home Assistant tells at once. If that fails, _refreshActive still asks now and then.
+  _watch() {
+    const conn = this._hass?.connection;
+    if (this._watching || !conn?.subscribeMessage || !this.isConnected || Date.now() < (this._watchAt || 0)) return;
+    const w = (this._watching = { conn, last: null });
+    w.lost = () => { if (this._watching === w) { this._watchAt = Date.now() + 5000; this._unwatch(); } }; // may be restarting
+    conn.addEventListener("disconnected", w.lost);
+    w.off = conn.subscribeMessage((e) => { if (this._watching === w && e?.choices) this._told(w, e); }, { type: "sonos_selector/watch", entity_id: this._config.entity }, { resubscribe: false });
+    w.off.catch(w.lost);
+  }
+  _unwatch() {
+    const w = this._watching;
+    if (!w) return;
+    this._watching = null;
+    w.conn.removeEventListener("disconnected", w.lost);
+    w.off?.then((off) => off()).catch(() => {});
+  }
+  _told(w, e) {
+    const last = w.last, i = this._info;
+    w.last = e;
+    if (JSON.stringify(e.choices) !== JSON.stringify(this._groups || [])) { this._groups = e.choices; this._redraw(); }
+    if (i && !this._unsaved && !this._dirty && ((e.v ?? null) !== this._data.v || e.shared !== i.shared || e.can_edit !== i.can_edit)) this._loadPresets();
+    if (last && last.played !== e.played) { this._played = e.played; this._refreshActive(); }
   }
 
   _b(id) { return this._buttons.find((b) => b.id === id); }
@@ -574,7 +667,7 @@ class SonosSelectorCard extends HTMLElement {
     if (this._info && !this._unsaved && (r.v ?? null) !== this._data.v && !this._dirty) this._loadPresets();
     if (JSON.stringify(r) === JSON.stringify(this._active)) return;
     this._active = r;
-    if (r.groups) this._groups = r.groups;
+    if (r.choices) this._groups = r.choices;
     if (!this._dialog && !this._drag && !this._pressing) this._render();
   }
   // The one button whose music plays now, or continues when play is pressed.
@@ -875,7 +968,7 @@ class SonosSelectorCard extends HTMLElement {
       return { ...this._pics(live, radio, start, active), live, radio, from: song && show && show !== ch ? `${ch} • ${show}` : ch, title: song ? title : show || ch, artist: song ? artist : text || artist, text: song ? text : "" };
     }
     const from = radio ? (station(at.media_channel) === title ? "" : station(at.media_channel))
-      : active?.p.title || (this._active?.id && (isList("link", this._active.id) || this._active.id.startsWith("x-rincon-cpcontainer:")) && this._active.title) || (at.media_playlist || "").replace(/^HA: (.*?)( \(\d+\))?$/, "$1");
+      : active?.p.title || (this._active?.id && isListId(this._active.id) && this._active.title) || listName(at.media_playlist);
     return { ...this._pics(live, radio, start, active), live, radio, title, artist, from, text: "" };
   }
   _pics(live, radio, start, active) {
@@ -1358,7 +1451,7 @@ class SonosSelectorCard extends HTMLElement {
     const head = this.embedded || (moving && !(heading || this.page || many)) ? "" : `<div class="hd">
       ${this.page && !moving ? `<button class="ib" id="leave" title="Back" aria-label="Back">${icon(ICONS.back, 26)}</button>` : ""}<div class="title">${esc(heading)}</div>
       ${moving ? "" : `<button class="ib" id="search" title="Search music" aria-label="Search music">${icon(ICONS.search, 24)}</button>`}
-      ${many && !moving ? `<button class="room" id="room" aria-haspopup="true" aria-expanded="${!!this._menu}" title="Choose speaker"><span>${esc(this._label(this._moving?.list || group))}</span>${this._moving ? `<div class="sm"></div>` : icon(ICONS.down, 24)}</button>` : ""}</div>`;
+      ${many && !moving ? `<button class="room" id="room" aria-haspopup="true" aria-expanded="${!!this._menu}" title="Choose speaker"><span>${esc(this._label(this._moving?.list || group))}</span>${(this._moving?.list || group).length > 1 ? `<i class="gi">${icon(ICONS.link, 20)}</i>` : ""}${this._moving ? `<div class="sm"></div>` : icon(ICONS.down, 24)}</button>` : ""}</div>`;
     const menu = many && !moving ? `${this._menu ? `<div class="mb" id="mb"></div>` : ""}<div class="sps" ${this._menu ? "" : "hidden"}>${this._choices.map(({ list }) => {
       const sel = list.includes(me) && this._isNow(list), off = list.some((e) => this._hass.states[e].state === "unavailable");
       return `<button class="sp ${sel ? "me" : ""}" data-sp="${esc(list.join())}" aria-pressed="${sel}" ${off ? "disabled" : ""}>${this._whoHtml(list)}</button>`;
@@ -1367,8 +1460,8 @@ class SonosSelectorCard extends HTMLElement {
 
     // Rebuilding the DOM loses focus and scroll position; put them back afterwards.
     const root = this.shadowRoot, act = root.activeElement;
-    const focus = act && (act.id ? "#" + act.id : act.dataset.i ? `.slot[data-i="${act.dataset.i}"]` : ["sp", "vol", "mem", "tr", "r"].filter((k) => act.dataset[k]).map((k) => `${act.closest(".dlg") ? ".dlg " : ""}[data-${k}="${act.dataset[k]}"]`)[0] || null);
-    const sel = ["lbl", "q"].includes(act?.id) ? [act.selectionStart, act.selectionEnd] : null;
+    const focus = act && (act.id ? "#" + act.id : act.dataset.i ? `.slot[data-i="${act.dataset.i}"]` : ["sp", "g", "vol", "mem", "tr", "r"].filter((k) => act.dataset[k]).map((k) => `${act.closest(".dlg") ? ".dlg " : ""}[data-${k}="${act.dataset[k]}"]`)[0] || null);
+    const sel = ["lbl", "q", "gname"].includes(act?.id) ? [act.selectionStart, act.selectionEnd] : null;
     const scroll = root.querySelector(".dl")?.scrollTop;
     this._shown = this._all.map((e) => this._hass.states[e]);
     const pics = ["art", "bgart", "bigart"].map((id) => root.getElementById(id));
@@ -1383,7 +1476,8 @@ class SonosSelectorCard extends HTMLElement {
         .room { font-size: 1.2em; font-weight: 500; max-width: 60%; height: 40px; padding: 0 4px 0 10px; gap: 4px; }
         .room span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .room svg { flex: none; }
-        .room[aria-expanded=true] svg { transform: rotate(180deg); }
+        .room .gi { flex: none; display: flex; }
+        .room[aria-expanded=true] > svg { transform: rotate(180deg); }
         .room small { font-size: .75em; color: var(--primary-color); }
         .room:focus-visible, .ib:focus-visible, .cnt:focus-visible, .np .art:focus-visible, .tr:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
         .grid { position: relative; width: 100%; aspect-ratio: 1; }
@@ -1507,6 +1601,12 @@ class SonosSelectorCard extends HTMLElement {
         .gm .on { width: 18px; }
         .who { flex: 1; min-width: 0; }
         .who b, .who small { display: block; font-weight: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .who b { display: flex; align-items: center; gap: 6px; }
+        .who b > span { flex: 0 1 auto; }
+        .who b svg { color: var(--secondary-text-color); }
+        .sp .who { padding: 6px 0; }
+        .pl { display: flex; align-items: center; gap: 10px; }
+        .gs .sp { margin: 0 -12px; width: calc(100% + 24px); }
         .who small { font-size: .85em; font-weight: 400; color: var(--secondary-text-color); }
         .room .sm { flex: none; width: 18px; height: 18px; margin: 0 3px; }
         .fld select { padding: 12px; border-radius: 8px; border: 1px solid var(--divider-color); background: var(--card-background-color, #fff); color: var(--primary-text-color); font: inherit; }
@@ -1694,21 +1794,22 @@ class SonosSelectorCard extends HTMLElement {
     return `<input class="rng" data-vol="*" type="range" min="0" max="100" value="${vol}" style="--v:${vol}%" aria-label="Volume of ${esc(this._label(group))}">`;
   }
   _groupHtml() {
-    const d = this._dialog, group = this._group().filter((e) => this._hass.states[e]), edit = this._canEdit, off = d.busy || this._moving ? "disabled" : "";
+    const d = this._dialog, edit = this._canEdit, off = d.busy || this._moving ? "disabled" : "";
+    const vol = (e) => `<div class="gs"><div class="vol ${this._hass.states[e].attributes.is_volume_muted ? "mut" : ""}">${this._volHtml(e)}</div></div>`;
+    if (d.make && !edit) return `<div class="sec">${this._members(d.make).filter((e) => this._hass.states[e]).map((e) => `<div class="gm">${this._whoHtml([e], { single: true })}</div>${vol(e)}`).join("")}</div>`;
     if (d.make) {
       const m = d.make;
-      return `<div class="sec"><label class="fld"><span class="hint">Leading speaker. The group plays its music.</span>
-          <select id="first">${this._speakers.map((e) => `<option value="${esc(e)}" ${e === m.first ? "selected" : ""}>${esc(this._name(e))}</option>`).join("")}</select></label></div>
-        <div class="sec"><div class="hint">Plays along:</div>${this._speakers.filter((e) => e !== m.first).map((e) => `<label class="tog gm">${this._whoHtml([e])}
-          <input type="checkbox" role="switch" data-mem="${esc(e)}" aria-label="${esc(this._name(e))}" ${m.on[e] ? "checked" : ""}></label>`).join("")}</div>`;
+      return `<div class="sec"><label class="fld"><span class="hint">Name (optional)</span>
+          <input type="text" id="gname" maxlength="60" autocomplete="off" value="${esc(m.name)}" placeholder="${esc(this._names(this._members(m)))}"></label></div>
+        <div class="sec"><label class="fld"><span class="hint">Leading speaker. The group plays its music.</span>
+          <select id="first">${this._speakers.map((e) => `<option value="${esc(e)}" ${e === m.first ? "selected" : ""}>${esc(this._name(e))}</option>`).join("")}</select></label>
+          <div class="pl">${this._whoHtml([m.first], { name: false, single: true })}</div>${vol(m.first)}</div>
+        <div class="sec"><div class="hint">Plays along:</div>${this._speakers.filter((e) => e !== m.first).map((e) => `<label class="tog gm">${this._whoHtml([e], { single: true })}
+          <input type="checkbox" role="switch" data-mem="${esc(e)}" aria-label="${esc(this._name(e))}" ${m.on[e] ? "checked" : ""}></label>${m.on[e] ? vol(e) : ""}`).join("")}</div>`;
     }
     const rows = this._choices.filter((x) => x.list.length > 1);
-    return `${group.length > 1 ? `<div class="sec"><b>Volume in ${esc(this._label(group))}</b>${group.map((e) => `<div class="gs"><span>${esc(this._name(e))}</span>
-          <div class="vol ${this._hass.states[e].attributes.is_volume_muted ? "mut" : ""}">${this._volHtml(e)}</div></div>`).join("")}
-        <div class="btns"><button class="b" id="split" ${off}>Split the group</button></div></div>` : ""}
-      <div class="sec"><div class="hint">${rows.length ? "Groups you can choose at the top, next to the speakers. Choosing one makes the speakers play together; choosing a single speaker splits it again." : "No groups yet. A group can be chosen at the top, next to the speakers."}</div>
-        ${rows.map(({ list, kept }, i) => d.ask === i ? `<div>Delete ${esc(this._label(list))}?${this._isNow(list) ? " The speakers are split too." : ""}</div><div class="btns"><button class="b pri" data-del="${i}" ${off}>Delete</button><button class="b" data-askdel="">Cancel</button></div>`
-          : `<div class="gm">${this._whoHtml(list)}${!edit ? "" : kept ? `<button class="b" data-askdel="${i}" aria-label="Delete ${esc(this._label(list))}" ${off}>Delete</button>` : `<button class="b" data-keep="${i}" ${off}>Keep</button>`}</div>`).join("")}
+    return `<div class="sec"><div class="hint">${rows.length ? `Tap a group to ${edit ? "change it" : "set the volume of each speaker"}.` : "No groups yet. A group can be chosen at the top, next to the speakers."}</div>
+        ${rows.length ? `<div class="gs">${rows.map(({ list }) => `<button class="sp" data-g="${esc(list.join())}" ${off}>${this._whoHtml(list)}</button>`).join("")}</div>` : ""}
         ${edit ? `<div class="btns"><button class="b pri" id="newgroup" ${off}>New group</button></div>` : ""}
         ${this._moving || d.busy ? `<div class="bar"></div>` : ""}${d.error || this._err ? `<div class="err">${esc(d.error || this._err)}</div>` : ""}</div>`;
   }
@@ -1757,7 +1858,12 @@ class SonosSelectorCard extends HTMLElement {
   // Below the scrolling part, so Save is always in view.
   _formFoot() {
     const mk = this._dialog.view === "group" && this._dialog.make;
-    if (mk) return `<div class="df form">${this._dialog.error ? `<div class="err">${esc(this._dialog.error)}</div>` : ""}<div class="btns"><button class="b pri" id="create" ${this._dialog.busy || !this._speakers.some((e) => e !== mk.first && mk.on[e]) ? "disabled" : ""}>Create</button><button class="b" id="nogroup">Cancel</button></div></div>`;
+    if (mk) {
+      const { busy, error } = this._dialog, err = error ? `<div class="err">${esc(error)}</div>` : "", off = busy || this._moving;
+      if (!this._canEdit) return `<div class="df form"><div class="btns"><button class="b" id="nogroup">Back</button></div></div>`;
+      if (mk.ask) return `<div class="df form">${err}<div>Delete ${esc(this._label(mk.old))}?${this._isNow(mk.old) ? " The speakers then play on their own again." : ""}</div><div class="btns"><button class="b pri" id="gdel" ${off ? "disabled" : ""}>Delete</button><button class="b" id="gkeep">Cancel</button></div></div>`;
+      return `<div class="df form">${err}<div class="btns"><button class="b pri" id="create" ${off || this._members(mk).length < 2 ? "disabled" : ""}>${mk.old ? "Save" : "Create"}</button>${mk.kept ? `<button class="b" id="gask" ${off ? "disabled" : ""}>Delete</button>` : ""}<button class="b" id="nogroup">Cancel</button></div></div>`;
+    }
     const f = this._dialog.form;
     if (this._dialog.view !== "form" || f.loading || (!f.edit && !f.data)) return "";
     return `<div class="df form">${f.error ? `<div class="err">${esc(f.error)}</div>` : ""}
@@ -1814,7 +1920,7 @@ class SonosSelectorCard extends HTMLElement {
         <div class="cap"><b>${esc(t.title)}</b><div>${esc(t.artist)}</div>${t.radio && t.from ? `<div>${esc(t.from)}${t.text ? `\n${esc(t.text)}` : ""}</div>` : ""}</div></div>`;
     }
     const d = this._dialog, p = this._p(d.slot), f = d.form;
-    const title = d.view === "group" ? (d.make ? "New group" : "Groups") : d.view === "queue" ? `${this._track().from || "Queue"}${d.tracks ? ` (${d.tracks.length})` : ""}` : d.view === "browse" ? d.stack[d.stack.length - 1]?.title || "More sources"
+    const title = d.view === "group" ? (d.make ? (d.make.old ? (this._canEdit ? "Edit group" : this._label(d.make.old)) : "New group") : "Groups") : d.view === "queue" ? `${this._track().from || "Queue"}${d.tracks ? ` (${d.tracks.length})` : ""}` : d.view === "browse" ? d.stack[d.stack.length - 1]?.title || "More sources"
       : d.view === "library" ? "Select from Library" : d.view === "search" ? "Search" : d.view === "services" ? "Music services" : d.view === "slot" || (d.view === "form" && ["search", "slot"].includes(f.from)) ? "Put on a button"
       : d.view === "form" ? (f.edit ? "Edit Options" : f.pick ? "Select from Library" : { playlist: "Capture Playlist", track: "Capture Track", radio: "Capture Radio", input: "Capture Input" }[f.kind])
       : p ? p.title : "Empty button";
@@ -1956,8 +2062,9 @@ class SonosSelectorCard extends HTMLElement {
     });
     });
     const group = r.getElementById("group");
-    if (group) group.onclick = () => { this._menu = false; this._dialog = { view: "group" }; this._render(); };
+    if (group) group.onclick = () => { this._menu = false; this._dialog = { view: "group" }; this._err = null; this._render(); };
 
+    this._readLists();
     if (!this._dialog) return;
     const d = this._dialog;
     const on = (id, fn, ev = "onclick") => { const el = r.getElementById(id); if (el) el[ev] = fn; };
@@ -1979,14 +2086,15 @@ class SonosSelectorCard extends HTMLElement {
       on("q", (e) => { if (e.key === "Enter") { e.target.blur(); this._typed(true); } }, "onkeydown"); // blur: puts the phone's keyboard away
     }
     if (d.view === "group") {
-      const rows = this._choices.filter((x) => x.list.length > 1), at = (key) => r.querySelectorAll(`[data-${key}]`);
-      on("split", () => this._regroup([this._group()[0]]) && this._render());
-      on("newgroup", () => { d.make = { first: this._player, on: {} }; d.ask = null; d.error = this._err = null; this._render(); });
+      const at = (key) => r.querySelectorAll(`[data-${key}]`), ask = (v) => () => { d.make.ask = v; d.error = null; this._render(); };
+      on("newgroup", () => this._editGroup(null));
+      at("g").forEach((el) => (el.onclick = () => this._editGroup(el.dataset.g.split(","))));
       on("nogroup", () => { d.make = null; d.error = null; this._render(); });
-      on("create", () => this._createGroup());
-      at("askdel").forEach((el) => (el.onclick = () => { d.ask = el.dataset.askdel === "" ? null : +el.dataset.askdel; this._render(); }));
-      at("del").forEach((el) => (el.onclick = () => { d.ask = null; this._deleteGroup(rows[+el.dataset.del].list); }));
-      at("keep").forEach((el) => (el.onclick = () => this._keep(rows[+el.dataset.keep].list, true)));
+      on("create", () => this._saveGroup());
+      on("gask", ask(true));
+      on("gkeep", ask(false));
+      on("gdel", () => this._deleteGroup());
+      on("gname", (e) => (d.make.name = e.target.value), "oninput");
       at("mem").forEach((el) => (el.onchange = () => { d.make.on[el.dataset.mem] = el.checked; this._render(); }));
       const sel = r.getElementById("first");
       if (sel) { // drawing again would close the list

@@ -14,11 +14,12 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
 from . import capture, search
-from .const import DOMAIN, FRONTEND_URL, VERSION
+from .const import DOMAIN, FRONTEND_URL, SIGNAL_CHANGED, VERSION
 from .setups import Conflict, NotAllowed, Setups
 
 _LOGGER = logging.getLogger(__name__)
@@ -53,6 +54,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ws_about,
         ws_login,
         ws_group,
+        ws_watch,
         ws_get,
         ws_save,
     ):
@@ -383,7 +385,7 @@ async def ws_active(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
         return
     setup = setups.current(msg.get("buttons", entity_id), connection.user.id)
-    result = {"id": None, "button": None, "title": "", "started": False, "v": setup["v"] if setup else None, "groups": setups.groups}
+    result = {"id": None, "button": None, "title": "", "started": False, "v": setup["v"] if setup else None, "groups": setups.groups, "choices": setups.choices}
     if started := setups.all_playing(entity_id):
         result["started"] = True
         try:
@@ -402,6 +404,8 @@ async def ws_active(hass: HomeAssistant, connection, msg) -> None:
         **_ENTITY,
         vol.Required("members"): vol.All([str], vol.Length(min=2, max=32), vol.Unique()),
         vol.Required("keep"): bool,
+        vol.Optional("name"): vol.All(str, vol.Length(max=60)),
+        vol.Optional("old"): [str],
     }
 )
 @websocket_api.async_response
@@ -414,11 +418,46 @@ async def ws_group(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
         return
     try:
-        await setups.async_set_group(connection.user, msg["members"], msg["keep"])
+        await setups.async_set_group(connection.user, msg["members"], msg["keep"], msg.get("name"), msg.get("old"))
     except NotAllowed as err:
         connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, str(err))
         return
-    connection.send_result(msg["id"], {"groups": setups.groups})
+    connection.send_result(msg["id"], {"groups": setups.groups, "choices": setups.choices})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "sonos_selector/watch", **_ENTITY})
+@callback
+def ws_watch(hass: HomeAssistant, connection, msg) -> None:
+    """Tell the card at once when something was changed on another device.
+
+    Sends the groups, the version of the buttons of entity_id, who may edit, and a number that
+    changes when a button is tapped. First as it is now, then whenever one of them changes.
+    """
+    entity_id, sent = msg["entity_id"], None
+    if not connection.user.permissions.check_entity(entity_id, POLICY_READ):
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Unauthorized")
+        return
+
+    @callback
+    def send() -> None:
+        nonlocal sent
+        if (setups := hass.data.get(DOMAIN)) is None:  # being reloaded; comes again when loaded
+            return
+        setup = setups.current(entity_id, connection.user.id)
+        now = {
+            "choices": setups.choices,
+            "v": setup["v"] if setup else None,
+            "shared": setups.shared,
+            "can_edit": setups.can_edit(connection.user),
+            "played": setups.played,
+        }
+        if now != sent:
+            sent = now
+            connection.send_message(websocket_api.event_message(msg["id"], now))
+
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(hass, SIGNAL_CHANGED, send)
+    connection.send_result(msg["id"])
+    send()
 
 
 @callback
@@ -516,6 +555,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await setups.async_load(shared=entry.data.get("shared", False))
     setups.tokens = await _async_load_tokens(hass)
     hass.data[DOMAIN] = setups
+    async_dispatcher_send(hass, SIGNAL_CHANGED)
     return True
 
 

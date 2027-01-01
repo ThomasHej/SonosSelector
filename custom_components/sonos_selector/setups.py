@@ -9,9 +9,10 @@ import time
 from homeassistant.components.frontend.storage import async_user_store
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN
+from .const import DOMAIN, SIGNAL_CHANGED
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -69,6 +70,7 @@ class Setups:
         self._store: Store[dict] = Store(hass, 1, DOMAIN)
         self._data: dict = {}
         self.tokens = None  # the logins for searching, see search.py
+        self.played = 0  # how many times a button was tapped
         self.pending: dict[str, tuple] = {}  # logins begun in the card: speaker and two codes
 
     async def async_load(self, shared: bool) -> None:
@@ -81,6 +83,10 @@ class Setups:
             "speakers": {},
             "playing": {},
         }
+        # Up to v0.35 a group was only the list of its speakers.
+        self._data["groups"] = [
+            g if isinstance(g, dict) else {"members": g, "name": ""} for g in self._data.get("groups", [])
+        ]
 
     @property
     def shared(self) -> bool:
@@ -100,7 +106,13 @@ class Setups:
         self._data["v"] += 1
         return self._data["v"]
 
+    @callback
+    def _changed(self) -> None:
+        """Tell the cards on all devices."""
+        async_dispatcher_send(self._hass, SIGNAL_CHANGED)
+
     async def _save(self) -> None:
+        self._changed()
         await self._store.async_save(self._data)
 
     async def _import_old(self, entity_id: str, user_id: str) -> None:
@@ -195,18 +207,38 @@ class Setups:
             gone = {entity_id: left for entity_id, names in before.items() if (left := names - used)}
         return gone
 
-    # ---- groups one can choose as if they were a speaker: lists of entities, the leading one first ----
+    # ---- groups one can choose as if they were a speaker: {"members": entities, the leading one first, "name"} ----
+
+    @property
+    def choices(self) -> list[dict]:
+        return self._data["groups"]
 
     @property
     def groups(self) -> list[list[str]]:
-        return self._data.get("groups", [])
+        """As cards up to v0.35 want them. They may still be open on a device."""
+        return [g["members"] for g in self.choices]
 
-    async def async_set_group(self, user, members: list[str], keep: bool) -> None:
-        """Keep a group or forget it. The same speakers with another leader replace the old one."""
+    async def async_set_group(
+        self, user, members: list[str], keep: bool, name: str | None = None, old: list[str] | None = None
+    ) -> None:
+        """Keep a group or forget it. Old is the group that was edited, if it had other speakers.
+
+        There is only one group of the same speakers, so it also replaces one of those.
+        """
         if not self.can_edit(user):
             raise NotAllowed("Only administrators can change the groups.")
-        left = [g for g in self.groups if set(g) != set(members)]
-        self._data["groups"] = [*left, members] if keep else left
+        gone = [set(members), set(old or members)]
+        before = [g for g in self.choices if set(g["members"]) in gone]
+        edited = next((g for g in before if set(g["members"]) == gone[1]), None)
+        left = [g for g in self.choices if g not in before]
+        if keep:
+            if name is None:
+                name = before[0]["name"] if before else ""
+            at = len(left)
+            if edited:  # it stays where it was in the list
+                at = sum(g in left for g in self.choices[: self.choices.index(edited)])
+            left.insert(at, {"members": members, "name": name.strip()})
+        self._data["groups"] = left
         await self._save()
 
     # ---- what the last tapped button started, so every device can mark it ----
@@ -224,4 +256,6 @@ class Setups:
     @callback
     def set_playing(self, entity_id: str, playing: dict | None) -> None:
         self._data["playing"][entity_id] = playing
+        self.played += 1
+        self._changed()
         self._store.async_delay_save(lambda: self._data, 5)
