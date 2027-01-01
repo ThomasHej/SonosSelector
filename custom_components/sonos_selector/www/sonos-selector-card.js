@@ -347,7 +347,7 @@ class SonosSelectorCard extends HTMLElement {
     return m.done;
   }
   async _regroupNow(list, old) {
-    const call = (what, data) => this._hass.callService("media_player", what, data);
+    const call = (what, data) => this._hass.callService("media_player", what, data, undefined, false); // the card shows errors itself
     const until = async (test) => { for (let i = 0; i < 60 && !test(); i++) await new Promise((ok) => setTimeout(ok, 200)); return test(); };
     const alone = (e) => this._group(e).length === 1;
     let first = list[0];
@@ -368,10 +368,17 @@ class SonosSelectorCard extends HTMLElement {
       : [...new Set([...(now[0] === first ? now.filter((e) => !list.includes(e)) : [first]), ...list.slice(1).filter((e) => !alone(e) && !(now[0] === first && now.includes(e)))])];
     if (leave.length) {
       await call("unjoin", { entity_id: leave });
-      if (!(await until(() => leave.every(alone)))) return `${this._label(leave.filter((e) => !alone(e)))} didn't leave.`;
+      // Those they left must have noticed too. Otherwise Home Assistant waits for a group with them in it, and fails.
+      const seen = [...new Set([...this._speakers, ...now, ...list])], gone = (e) => alone(e) && !seen.some((x) => x !== e && this._group(x).includes(e));
+      if (!(await until(() => leave.every(gone)))) return `${this._names(leave.filter((e) => !gone(e)))} didn't leave.`;
     }
     const join = list.filter((e) => !this._group(first).includes(e));
-    if (join.length) await call("join", { entity_id: first, group_members: join });
+    if (join.length) { // what counts is that they are together, not what Home Assistant says about it
+      let fail = null;
+      const asked = call("join", { entity_id: first, group_members: join }).catch((x) => { fail = x; });
+      if (!(await Promise.race([asked, until(() => this._isNow(list))]))) await asked;
+      if (fail && !this._isNow(list)) throw fail;
+    }
     return (await until(() => this._isNow(list))) ? "" : `${this._label(list)} isn't ready. Please try again.`;
   }
   _switched() {
