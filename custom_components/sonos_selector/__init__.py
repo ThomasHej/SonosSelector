@@ -321,7 +321,10 @@ async def ws_login(hass: HomeAssistant, connection, msg) -> None:
         return
     service, action, result = msg["service"], msg["action"], {}
     try:
-        if action == "begin":
+        if action == "begin" and service in search.OPEN:
+            setups.tokens.turn_on(service)
+            result["done"] = True
+        elif action == "begin":
             ip = _speaker_ip(hass, msg["entity_id"])
             url, code, device = await hass.async_add_executor_job(search.begin_login, ip, service)
             setups.pending[service] = (ip, code, device)
@@ -345,7 +348,7 @@ async def ws_login(hass: HomeAssistant, connection, msg) -> None:
         return
     offered = search.offered(hass.config.country)
     result["services"] = [
-        {"id": x, "name": name, "on": setups.tokens.connected(x), "pending": x in setups.pending}
+        {"id": x, "name": name, "on": setups.tokens.connected(x), "pending": x in setups.pending, "login": x not in search.OPEN}
         for x, (name, _) in search.LOGINS.items()
         if x in offered or setups.tokens.connected(x)
     ]
@@ -473,9 +476,12 @@ async def _async_load_tokens(hass: HomeAssistant) -> search.Tokens:
     def changed() -> None:  # also from worker threads, when a service renews its login
         hass.loop.call_soon_threadsafe(store.async_delay_save, lambda: tokens.data, 1)
 
-    tokens = search.Tokens(await store.async_load(), changed)
+    data = await store.async_load()
+    tokens = search.Tokens(data)
+    tokens.on_change(changed)
+    if tokens.data != (data or {}):
+        changed()
     search.forget()
-    search.use(tokens)
     return tokens
 
 

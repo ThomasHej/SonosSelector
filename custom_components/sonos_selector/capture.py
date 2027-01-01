@@ -20,10 +20,10 @@ import requests
 
 try:
     from .const import PLAYLIST_PREFIX
-    from .search import artwork, found
+    from .search import artwork, found, note, unnamed
 except ImportError:  # imported as a flat module when testing without HA
     from const import PLAYLIST_PREFIX
-    from search import artwork, found
+    from search import artwork, found, note, unnamed
 
 SIZE = 300
 HEAD_START = 10  # tracks to shuffle before the music starts; about 30 ms each
@@ -333,7 +333,7 @@ def preview(ip: str, kind: str, name_hint: str, ref: str = "", report=_silent) -
     if playing != kind and not (kind == "track" and playing == "playlist"):
         raise ValueError("Something else is playing now. Please try again.")
     if kind == "playlist":
-        arts = _pick_arts(c.get_queue(max_items=40))
+        arts = _pick_arts(_noted(c.get_queue(max_items=40)))
         return {
             "kind": kind,
             "title": _clean_title(name_hint),
@@ -342,6 +342,7 @@ def preview(ip: str, kind: str, name_hint: str, ref: str = "", report=_silent) -
             "image": build_image(c.ip_address, arts, report, 0.3),
         }
     track = c.get_current_track_info()
+    note(track.get("uri"), track.get("title"), track.get("artist"), track.get("album"))
     image = build_image(c.ip_address, [track.get("album_art")], report, 0.3)
     if kind == "track":
         if not track.get("uri"):
@@ -387,7 +388,7 @@ def _start(c, mode: str) -> None:
 def _tracks(c, playlist) -> list:
     out: list = []
     while True:
-        page = c.music_library.browse(playlist, start=len(out), max_items=100)
+        page = _noted(c.music_library.browse(playlist, start=len(out), max_items=100))
         out.extend(page)
         if not len(page) or len(out) >= page.total_matches:
             return out
@@ -396,10 +397,17 @@ def _tracks(c, playlist) -> list:
 def _queue(c, start: int = 0) -> list:
     out: list = []
     while True:
-        page = c.get_queue(start=start + len(out), max_items=100)
+        page = _noted(c.get_queue(start=start + len(out), max_items=100))
         out.extend(page)
         if not len(page) or start + len(out) >= page.total_matches:
             return out
+
+
+def _noted(tracks):
+    """The same tracks, with their names remembered for finding covers."""
+    for t in tracks:
+        note(_uri(t), getattr(t, "title", ""), getattr(t, "creator", ""), getattr(t, "album", ""))
+    return tracks
 
 
 def _uri(item) -> str:
@@ -528,6 +536,8 @@ def covers(ip: str, uris: list[str], large: bool = False) -> dict[str, str]:
     known, size, limit = (_large_covers, 640, 60) if large else (_covers, 132, 2000)
     result = {u: known[u] for u in uris if u in known}
     missing = [u for u in dict.fromkeys(uris) if u not in result]
+    if any(map(unnamed, missing)):  # the list was read before a restart
+        _queue(_coordinator(ip))
     with ThreadPoolExecutor(4) as pool:
         found = zip(missing, pool.map(partial(_one_cover, f"http://{ip}:1400", size), missing))
         new = {u: c for u, c in found if c}
@@ -545,7 +555,7 @@ def ahead(ip: str, position: int) -> list[dict]:
         return []
     uris = []
     for i in dict.fromkeys((position - 1 + step) % size for step in (0, 1, 2, -1)):
-        if len(page := c.get_queue(start=i, max_items=1)):
+        if len(page := _noted(c.get_queue(start=i, max_items=1))):
             uris.append(_uri(page[0]))
     found = covers(ip, [u for u in uris if u], True)
     return [{"uri": u, "cover": found[u]} for u in dict.fromkeys(uris) if u in found]

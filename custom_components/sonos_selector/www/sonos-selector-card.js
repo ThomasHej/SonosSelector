@@ -569,7 +569,7 @@ class SonosSelectorCard extends HTMLElement {
     if (r) {
       d.services = r.services;
       if (r.url) d.urls[service] = r.url;
-      if (r.done) { delete d.urls[service]; d.note = { service, text: "Connected. It is searched from now on." }; }
+      if (r.done) { delete d.urls[service]; d.note = { service, text: "Done. It is searched from now on." }; }
       else if (action === "finish" && !quiet) d.note = { service, error: true, text: "Not confirmed yet. Finish on the service's page first." };
     }
     this._render();
@@ -582,16 +582,17 @@ class SonosSelectorCard extends HTMLElement {
   _servicesHtml() {
     const d = this._dialog, old = this._search?.res?.logins || {};
     if (!d.services) return d.note ? `<div class="msg err">${esc(d.note.text)}</div>` : `<div class="sec"><div class="bar"></div></div>`;
-    return `<div class="sec"><div class="hint">Radio stations are always searched. Connect a service to find its playlists, tracks and albums too. It must also be added in the Sonos app, because that is what plays the music. Everyone who uses this card searches with your account.</div></div>
+    return `<div class="sec"><div class="hint">Radio stations are always searched. Connect a service to find its playlists, tracks and albums too. It must also be added in the Sonos app, because that is what plays the music. Everyone who uses this card searches the same services.</div></div>
       ${d.services.map((x) => {
         const busy = d.busy?.service === x.id, off = d.busy ? "disabled" : "", expired = x.on && old[x.name] === "expired", url = d.urls[x.id], b = (what, text, pri) => `<button class="b ${pri ? "pri" : ""}" data-login="${what}" data-s="${x.id}" ${off}>${text}</button>`;
-        return `<div class="sec"><div class="sv"><b>${esc(x.name)}</b><span class="${expired ? "err" : ""}">${expired ? "Login no longer works" : x.on ? "Connected" : "Not connected"}</span></div>
+        return `<div class="sec"><div class="sv"><b>${esc(x.name)}</b><span class="${expired ? "err" : ""}">${expired ? "Login no longer works" : x.login === false ? (x.on ? "On" : "Off") : x.on ? "Connected" : "Not connected"}</span></div>
           ${busy ? `<div class="bar"></div>` : ""}
+          ${x.login === false && !x.on ? `<div class="hint">No login needed for searching.</div>` : ""}
           ${x.pending ? `${url ? `<div>1. Log in and agree on the service's own page.</div><div class="btns"><a class="b pri" target="_blank" rel="noopener noreferrer" href="${esc(url)}">Open ${esc(x.name)}</a></div>` : ""}
-            <div>${url ? "2. Come back here." : "Have you finished on the service's page?"}${x.id === "yousee" ? " YouSee may end with “Der skete en fejl!”. It usually worked anyway." : ""}</div>
+            <div>${url ? "2. Come back here." : "Have you finished on the service's page?"}</div>
             <div class="btns">${b("finish", "I have logged in", !url)}${b("begin", "Start again")}</div>`
-          : d.ask === x.id ? `<div>Stop searching ${esc(x.name)}? Your buttons keep working.</div><div class="btns">${b("disconnect", "Disconnect", true)}<button class="b" data-ask="">Cancel</button></div>`
-          : `<div class="btns">${!x.on || expired ? b("begin", x.on ? "Connect again" : "Connect", true) : ""}${x.on ? `<button class="b" data-ask="${x.id}" ${off}>Disconnect</button>` : ""}</div>`}
+          : d.ask === x.id ? `<div>Stop searching ${esc(x.name)}? Your buttons keep working.</div><div class="btns">${b("disconnect", x.login === false ? "Turn off" : "Disconnect", true)}<button class="b" data-ask="">Cancel</button></div>`
+          : `<div class="btns">${!x.on || expired ? b("begin", x.login === false ? "Turn on" : x.on ? "Connect again" : "Connect", true) : ""}${x.on ? `<button class="b" data-ask="${x.id}" ${off}>${x.login === false ? "Turn off" : "Disconnect"}</button>` : ""}</div>`}
           ${d.note?.service === x.id ? `<div class="${d.note.error ? "err" : "good"}" role="status">${esc(d.note.text)}</div>` : ""}</div>`;
       }).join("")}`;
   }

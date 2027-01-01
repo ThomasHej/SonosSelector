@@ -35,10 +35,11 @@ your other cards with the same first speaker.
 Tap the magnifying glass at the top to search playlists, tracks, albums and radio stations in one go. **Tap** a result to play it
 on the chosen speaker. **Hold** it, or tap **+**, to put it on a button. When you set up a button, *Search Music* does the same for that button.
 
-Radio stations (DR LYD, Sonos Radio, TuneIn, as far as Sonos offers them in your country) work right away. For Spotify and YouSee Musik, an administrator connects each once:
-tap the cog in the search window. (Or *Settings → Devices & services → Sonos Selector → Configure*.) The service must also be added in the
-Sonos app, because that is what plays the music. Everyone who uses the card searches with this account. The login stays in Home Assistant, and
-*Disconnect* in the same place deletes it. YouSee's page may end with "Der skete en fejl!"; go back anyway, it usually worked.
+Radio stations (DR LYD, Sonos Radio, TuneIn, as far as Sonos offers them in your country) work right away. An administrator adds more with the cog in the search
+window (or *Settings → Devices & services → Sonos Selector → Configure*). The service must also be added in the Sonos app, because that is what plays the music.
+
+- **Spotify** needs a login, once. Everyone who uses the card searches with this account. It stays in Home Assistant, and *Disconnect* in the same place deletes it.
+- **YouSee Musik** needs no login, just turn it on.
 
 ## Use
 

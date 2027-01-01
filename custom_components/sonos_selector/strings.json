@@ -17,9 +17,9 @@
         "menu_options": {
           "settings": "Who has which buttons",
           "spotify": "Connect Spotify for searching",
-          "yousee": "Connect YouSee Musik for searching",
+          "yousee": "Search YouSee Musik",
           "spotify_off": "Disconnect Spotify",
-          "yousee_off": "Disconnect YouSee Musik"
+          "yousee_off": "Stop searching YouSee Musik"
         }
       },
       "settings": {
@@ -46,12 +46,12 @@
         "description": "The login is deleted from Home Assistant, and Spotify is no longer searched. Your buttons keep working."
       },
       "yousee": {
-        "title": "Connect YouSee Musik",
-        "description": "1. [Open YouSee's page]({url}) and log in there.\n2. Come back here and press *Submit*, **also if YouSee's page shows an error at the end** (\"Der skete en fejl!\"). The login usually works anyway.\n\nYouSee Musik must also be added in the Sonos app, because that is what plays the music. Everyone who uses the card then searches with this YouSee account. The login is kept in Home Assistant."
+        "title": "Search YouSee Musik",
+        "description": "No login is needed for searching. To play what you find, YouSee Musik must be added in the Sonos app."
       },
       "yousee_off": {
-        "title": "Disconnect YouSee Musik?",
-        "description": "The login is deleted from Home Assistant, and YouSee Musik is no longer searched. Your buttons keep working."
+        "title": "Stop searching YouSee Musik?",
+        "description": "Your buttons keep working."
       }
     },
     "abort": {

@@ -69,7 +69,12 @@ class SonosSelectorOptionsFlow(config_entries.OptionsFlow):
         return await self._connect("spotify", user_input)
 
     async def async_step_yousee(self, user_input=None):
-        return await self._connect("yousee", user_input)
+        if (setups := self.hass.data.get(DOMAIN)) is None:
+            return self.async_abort(reason="not_loaded")
+        if user_input is not None:
+            setups.tokens.turn_on("yousee")
+            return self.async_create_entry(data={})
+        return self.async_show_form(step_id="yousee", data_schema=vol.Schema({}))
 
     async def _connect(self, login: str, user_input):
         """Let the user agree on the service's own page, then fetch the login."""

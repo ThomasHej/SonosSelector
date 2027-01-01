@@ -1,7 +1,8 @@
 """Search the music services through Sonos, as the Sonos app does (blocking, run in an executor).
 
 Every service has a search of its own that Sonos players and apps use. Radio services answer
-anybody; the others need a login, which is asked for in the integration's Configure dialog.
+anybody, and so does YouSee Musik, but only who has it wants that, so it is turned on by the user.
+Spotify needs a login.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, wait
 import logging
+import re
 import threading
 import time
 from urllib.parse import parse_qs, quote, unquote
@@ -20,8 +22,11 @@ _LOGGER = logging.getLogger(__name__)
 SPOTIFY = "Spotify"
 RADIO = ("DR LYD", "Sonos Radio", "TuneIn")  # the first one wins when several have the same station
 YOUSEE = "YouSee Musik"
-# Services that need a login: name and Sonos' number for it, by the name of the step in Configure.
+# Services to connect: name and Sonos' number for it, by the name of the step in Configure.
 LOGINS = {"spotify": (SPOTIFY, "9"), "yousee": (YOUSEE, "50")}
+# No login, just on or off. YouSee's search is open. With a login of our own (v0.28 to v0.31)
+# Sonos' login stopped working, and then it couldn't play.
+OPEN = ("yousee",)
 TYPES = {"playlists": "playlist", "tracks": "track", "albums": "album"}
 COUNT = 20
 PATIENCE = 8  # seconds; a service that is slower is left out
@@ -33,6 +38,20 @@ class Tokens:
     def __init__(self, data: dict | None = None, changed: Callable[[], None] = lambda: None) -> None:
         self.data: dict[str, list[str]] = dict(data or {})
         self._changed = changed
+        for login in OPEN:  # drop a login from before; it stays on
+            number = LOGINS[login][1] + "#"
+            if old := [k for k in self.data if k.startswith(number) and k != number]:
+                for k in old:
+                    del self.data[k]
+                self.turn_on(login)
+
+    def on_change(self, changed: Callable[[], None]) -> None:
+        self._changed = changed
+
+    def turn_on(self, login: str) -> None:
+        """Search a service without a login. SoCo doesn't see this key: it has no household."""
+        self.data[LOGINS[login][1] + "#"] = ["on", ""]
+        self._changed()
 
     def save_token_pair(self, music_service_id, household_id, token_pair) -> None:
         self.data[f"{music_service_id}#{household_id}"] = list(token_pair)
@@ -172,6 +191,11 @@ def _yousee(service, item) -> dict | None:
         uri = f"x-sonos-http:{quoted}.{ending}?sid={service.service_id}&flags=8232&sn=0"
     else:
         uri = f"x-rincon-cpcontainer:{prefix}{quoted}?sid={service.service_id}&flags=8300&sn=0"
+    thumb = _picture(track.get("album_art_uri"), item.metadata.get("album_art_uri"))
+    if what == "track" and thumb and (number := _yousee_number(uri)):
+        if len(_artwork) > 5000:
+            _artwork.clear()
+        _artwork[number] = thumb
     # Sonos finds the account itself: the one added in its app.
     desc = f"SA_RINCON{service.service_type}_X_#Svc{service.service_type}-0-Token"
     return {
@@ -182,7 +206,7 @@ def _yousee(service, item) -> dict | None:
         "title": title,
         "sub": _text(track.get("artist")) or _text(item.metadata.get("artist")),
         "by": service.service_name,
-        "thumb": _picture(track.get("album_art_uri"), item.metadata.get("album_art_uri")),
+        "thumb": thumb,
     }
 
 
@@ -198,7 +222,7 @@ def _ask(ip: str, name: str, category: str, text: str, tokens: Tokens) -> list[d
     try:
         return ask()
     except MusicServiceException:
-        if name in RADIO:
+        if name != SPOTIFY:
             raise
     # Another search may have renewed the login meanwhile. Start over with that one, in turn.
     with _renewing:
@@ -226,8 +250,10 @@ def search(ip: str, text: str, tokens: Tokens) -> dict:
     known = MusicService.get_all_music_services_names()  # depends on the country
     speaker = soco.SoCo(ip)
     logins = {
-        name: "on" if tokens.has_token(MusicService.get_data_for_name(name)["Id"], speaker.household_id) else "off"
-        for name, _ in LOGINS.values()
+        name: "on"
+        if (tokens.connected(x) if x in OPEN else tokens.has_token(MusicService.get_data_for_name(name)["Id"], speaker.household_id))
+        else "off"
+        for x, (name, _) in LOGINS.items()
         if name in known
     }
     todo = [(name, "stations") for name in RADIO if name in known]
@@ -242,7 +268,7 @@ def search(ip: str, text: str, tokens: Tokens) -> dict:
     for (name, category), job in zip(todo, jobs):
         if not job.done() or job.cancelled() or job.exception():
             _LOGGER.debug("Searching %s in %s failed: %r", category, name, job.exception() if job.done() and not job.cancelled() else "slow")
-            if job.done() and not job.cancelled() and isinstance(job.exception(), MusicServiceAuthException):
+            if name == SPOTIFY and job.done() and not job.cancelled() and isinstance(job.exception(), MusicServiceAuthException):
                 logins[name] = "expired"
             else:
                 failed.append(name)
@@ -297,46 +323,53 @@ def finish_login(ip: str, login: str, code: str, device: str | None, tokens: Tok
     return True
 
 
-# The logins of this installation, for artwork(); set when the integration starts.
-_in_use = Tokens()
+# YouSee tracks by number: what they are called, and the web address of their cover.
+_names: dict[str, tuple[str, str, str]] = {}
 _artwork: dict[str, str] = {}
 
 
-def use(tokens: Tokens) -> None:
-    global _in_use
-    _in_use = tokens
-    _artwork.clear()
-
-
-def _find(data, key: str) -> str:
-    """The first text with this name, however deep."""
-    if isinstance(data, dict):
-        if text := _text(data.get(key)):
-            return text
-        return next((t for v in data.values() if (t := _find(v, key))), "")
-    return ""
-
-
-def artwork(ip: str, uri: str, size: int) -> str | None:
-    """Web address of a track's cover, for tracks whose cover the speakers can't give (YouSee: always 404)."""
+def _yousee_number(uri: str) -> str | None:
     head, _, query = uri.partition("?")
     if not head.startswith("x-sonos-http:") or parse_qs(query).get("sid") != [LOGINS["yousee"][1]]:
         return None
-    if not _in_use.connected("yousee"):
+    m = re.search(r"/tracks/(\d+)", unquote(head))
+    return m[1] if m else None
+
+
+def note(uri: str, title: str, artist: str, album: str) -> None:
+    """Remember what a track is called: needed to find its cover."""
+    if title and (number := _yousee_number(uri or "")):
+        if len(_names) > 5000:
+            _names.clear()
+        _names[number] = (title, artist or "", album or "")
+
+
+def unnamed(uri: str) -> bool:
+    number = _yousee_number(uri)
+    return number is not None and number not in _names and number not in _artwork
+
+
+def artwork(ip: str, uri: str, size: int) -> str | None:
+    """Web address of a track's cover, for tracks whose cover the speakers can't give (YouSee: always 404).
+
+    Asking YouSee about a track needs a login, searching doesn't. So search for it by name.
+    """
+    if (number := _yousee_number(uri)) is None:
         return None
-    item = unquote(head.partition(":")[2]).rsplit(".", 1)[0] if head.endswith((".mp4", ".mp3", ".flac")) else unquote(head.partition(":")[2])
-    if item not in _artwork:
-        try:
-            data = _service(ip, YOUSEE, _in_use).get_media_metadata(item)
-        except Exception as err:  # noqa: BLE001 - then without a picture
-            _LOGGER.debug("No cover for %s: %s", item, type(err).__name__)
-            return None
-        if not (url := _picture(_find(data, "albumArtURI"))):
-            return None
-        if len(_artwork) > 2000:
-            _artwork.clear()
-        _artwork[item] = url
-    return _artwork[item].replace("/256x256", f"/{size}x{size}")
+    if number not in _artwork and number in _names:
+        title, artist, album = _names[number]
+        for text in dict.fromkeys(f"{title} {x}".strip()[:100] for x in (artist, album, "")):
+            try:
+                service = _service(ip, YOUSEE, Tokens())
+                for item in service.search("tracks", text, count=50):
+                    _yousee(service, item)  # keeps the covers of all it found
+            except Exception as err:  # noqa: BLE001 - then without a picture
+                _LOGGER.debug("No cover for %s: %s", title, type(err).__name__)
+                return None
+            if number in _artwork:
+                break
+    url = _artwork.get(number)
+    return url.replace("/256x256", f"/{size}x{size}") if url else None
 
 
 # What radio services told about their stations: when to ask again, and the answer.
