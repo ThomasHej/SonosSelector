@@ -63,13 +63,16 @@ window (or *Settings → Devices & services → Sonos Selector → Configure*). 
   elsewhere, for example in the Sonos app (checked every 10 seconds while playing).
 - **Several speakers:** all your Sonos speakers are in the list at the top right, also new ones. To leave some out, edit the
   card, switch on *Only show the speakers I choose* and pick them. They all use the buttons of the card's own speaker. Tap the room name at the top right to choose which one the card controls; every device remembers its own choice.
-  The list shows what each one plays: the playlist or station, and the track.
-- **Groups:** *Groups* at the bottom of that list shows your groups. *New group* makes one: choose the leading speaker, whose
-  music the group plays, and who plays along, and give it a name such as *Party* if you like. The group then stays in the
-  list, for example *A*, *B* and *A + B*. Choosing the group makes them play together; choosing *A* or *B* splits it.
-  Tap a group in *Groups* to change its name and speakers, set the volume of each one, or delete it. The music goes on
+  The list shows what each one plays: the playlist or station, and the track. Tap the bars or the pause symbol on the right to
+  pause or continue one of them without choosing it. *Pause All* pauses all speakers in the list, and nothing else in Home Assistant.
+- **Groups:** *Groups* at the bottom of that list shows your groups. *New* makes one: choose at least two speakers, and under
+  *Copy music from* what the group shall play, or *[None]*. The music goes on without a break. Speakers it came from that aren't in the group
+  become silent, as the music moves along. Give the group a name such as *Party* if you like. It then stays in the list, for example *A*, *B* and *A + B*.
+  Choosing a group makes its speakers play together, with the music shown on the card if one of them plays it, or else what one of them plays.
+  A speaker in a group is gray in the list. Choosing it ends the group: the music goes on there, and the others become silent.
+  Tap a group in *Groups* and then *Edit* to change its name and speakers or set the volume of each one, or *Delete*. The music goes on
   while you change a group that plays. The volume slider on the card changes all of them.
-  A group made in the Sonos app shows up too, and *Save* in *Groups* makes it stay. The groups are the same for everyone.
+  A group made in the Sonos app shows up too, and *Edit* and *Save* makes it stay. The groups are the same for everyone.
 - **Several devices:** changes to buttons and groups show up at once on all devices that have the card open.
 - After a tap, the button shows a spinner and play/pause is gray until the new music plays.
 - Above the buttons, on a faded large version of the cover:

@@ -269,7 +269,8 @@ class SonosSelectorCard extends HTMLElement {
   // Also those grouped with ours in the Sonos app.
   get _all() { return [...new Set([...this._speakers, ...this._group()])].filter((e) => this._hass.states[e]); }
   _name(e) { return this._hass.states[e]?.attributes.friendly_name || e.replace("media_player.", ""); }
-  _names(list) { return list.map((e) => this._name(e)).join(" + "); }
+  // Always in the order of the list, whoever leads.
+  _names(list) { const at = (e) => (this._speakers.indexOf(e) + 1 || 1e3); return [...list].sort((a, b) => at(a) - at(b)).map((e) => this._name(e)).join(" + "); }
   // The name given to these speakers as a group, or else their own names.
   _label(list) { return (list.length > 1 && this._groups?.find((g) => sameSet(g.members, list))?.name) || this._names(list); }
   // What can be chosen: every speaker alone, the groups that are kept, and those made elsewhere.
@@ -278,11 +279,16 @@ class SonosSelectorCard extends HTMLElement {
     const now = all.map((e) => this._group(e)).filter((g, i, a) => g.length > 1 && a.findIndex((x) => sameSet(x, g)) === i && !kept.some((k) => sameSet(k, g)));
     return [...all.map((e) => ({ list: [e] })), ...kept.map((list) => ({ list, kept: true })), ...now.map((list) => ({ list }))];
   }
+  // The one that leads this speaker's group.
+  _lead(e) { const first = this._group(e)[0]; return this._hass.states[first] ? first : e; }
+  _plays(e) { return this._hass.states[e]?.state === "playing"; }
+  // Everything that plays, by its leading speaker.
+  get _sources() { return [...new Set(this._speakers.map((e) => this._lead(e)))].filter((e) => this._plays(e)); }
   _isNow(list) { return sameSet(list, this._group(list[0])); }
   // What a speaker plays, in a few words.
   _what(e) {
     const s = this._hass.states[e], at = s?.attributes;
-    if (s?.state !== "playing") return "";
+    if (!["playing", "paused"].includes(s?.state)) return "";
     const radio = !!at.media_channel, title = /^ZPSTR_/.test(at.media_title || "") ? "" : at.media_title || "";
     return [(title || station(at.media_channel)).replace(radio ? /\\+\s*$/ : "", ""), (at.media_artist || "").replace(/^\s*\/\s*/, "")].filter(Boolean).join(" · ");
   }
@@ -299,7 +305,7 @@ class SonosSelectorCard extends HTMLElement {
     const lists = (this._lists = this._lists || {});
     for (const e of new Set(this._speakers.map((x) => this._group(x)[0]))) {
       const s = this._hass.states[e], at = s?.attributes;
-      if (e === this._player || s?.state !== "playing" || at.media_channel) continue;
+      if (e === this._player || !["playing", "paused"].includes(s?.state) || at.media_channel) continue;
       const key = [at.media_content_id, at.queue_size, this._played].join("|");
       if (lists[e]?.key === key) continue;
       const w = (lists[e] = { key, title: "" });
@@ -309,32 +315,66 @@ class SonosSelectorCard extends HTMLElement {
       }).catch(() => {});
     }
   }
-  // Name, playlist and track, with moving bars. In the list, a speaker in a group only says so.
-  // Without the name: what it plays, also in a group.
-  _whoHtml(list, { name = true, single = false } = {}) {
-    const off = list.some((e) => !this._hass.states[e] || this._hass.states[e].state === "unavailable"), group = this._group(list[0]), now = single || this._isNow(list);
-    const on = !off && now && this._hass.states[list[0]].state === "playing", many = list.length > 1, lead = this._hass.states[group[0]] ? group[0] : list[0];
-    const lines = [many && this._label(list) !== this._names(list) && this._names(list), ...(off ? ["Not available"] : on ? [this._from(lead), this._what(lead)] : now ? [] : many ? [] : [`In ${this._label(group)}`])].filter(Boolean);
-    return `<span class="who">${name ? `<b><span>${esc(this._label(list))}</span>${many ? icon(ICONS.link, 18) : ""}</b>` : ""}${lines.map((t) => `<small>${esc(t)}</small>`).join("")}</span>${on ? `<div class="on">${BARS}</div>` : ""}`;
+  // Name, playlist and track. In the lists, a speaker in a group only says who controls it.
+  // Single: what this speaker plays, also in a group.
+  _whoHtml(list, single = false) {
+    const off = list.some((e) => !this._hass.states[e] || this._hass.states[e].state === "unavailable"), now = single || this._isNow(list), many = list.length > 1, lead = this._lead(list[0]);
+    const what = now ? [this._what(lead) && this._from(lead), this._what(lead)] : many ? [] : [`Controlled by group ${this._label(this._group(list[0]))}`, "Selecting this speaker will deactivate the group"];
+    const lines = [many && this._label(list) !== this._names(list) && this._names(list), ...(off ? ["Not available"] : what)].filter(Boolean);
+    return `<span class="who"><b><span>${esc(this._label(list))}</span>${many ? icon(ICONS.link, 18) : ""}</b>${lines.map((t) => `<small>${esc(t)}</small>`).join("")}</span>${single && !off && this._plays(lead) ? `<div class="on">${BARS}</div>` : ""}`;
   }
+  // A line in a list, with its own button for play and pause. Key: what a tap on the line does.
+  _rowHtml(list, key, sel, off) {
+    const now = this._isNow(list), gone = list.some((e) => !this._hass.states[e] || this._hass.states[e].state === "unavailable"), lead = this._lead(list[0]), on = this._plays(lead);
+    const turn = now && !gone && (on || this._hass.states[lead].state === "paused"), wait = this._turning(lead), label = `${on ? "Pause" : "Play"} ${this._label(list)}`;
+    return `<div class="spr"><button class="sp ${sel ? "me" : ""} ${now || list.length > 1 ? "" : "in"} ${turn ? "tu" : ""}" data-${key}="${esc(list.join())}" aria-pressed="${!!sel}" ${off || gone ? "disabled" : ""}>${this._whoHtml(list)}</button>${turn
+      ? `<button class="tg ${on ? "play" : ""}" data-tg="${esc(lead)}" title="${esc(label)}" aria-label="${esc(label)}" ${wait || this._moving ? "disabled" : ""}>${on ? `<div class="on">${BARS}</div>` : icon(ICONS.pause, 22)}</button>` : ""}</div>`;
+  }
+  // Play or pause any speaker or group, without choosing it. Gray until Home Assistant says it happened.
+  _turning(e) { return e === this._player ? !!this._pressed : !!this._turns?.[e]; }
+  _turn(e, to = this._plays(e) ? "paused" : "playing") {
+    if (e === this._player) { this._press(to); return; }
+    const all = (this._turns = this._turns || {}), w = { to };
+    const done = () => { if (all[e] === w) { clearTimeout(w.timer); delete all[e]; this._redraw(); } };
+    clearTimeout(all[e]?.timer);
+    w.timer = setTimeout(done, 15000);
+    w.done = done;
+    all[e] = w;
+    if (to === "playing") this._unmute(this._group(e));
+    this._render();
+    Promise.resolve(this._hass.callService("media_player", to === "playing" ? "media_play" : "media_pause", { entity_id: e })).catch(done);
+  }
+  // Only the speakers in the list, one by one. Never all players in Home Assistant.
+  _pauseAll() { for (const e of this._sources) if (!this._turning(e)) this._turn(e, "paused"); }
   // A speaker alone or a group. Groups are made when chosen, and split when one of them is chosen alone.
-  _select(list) {
+  // From: whose music it plays, null for none. Otherwise what it plays already goes on.
+  _select(list, from) {
     if (this._moving) return;
-    const e = this._isNow(list) ? this._group(list[0])[0] : list[0], stay = this._isNow(list) && e === this._player;
+    const now = this._isNow(list), auto = from === undefined;
     this._menu = false;
-    if (stay) { this._render(); return; }
-    this._point(e);
-    const done = this._isNow(list) ? null : this._regroup(list);
+    if (auto && now && this._lead(list[0]) === this._player) { this._render(); return; }
+    if (auto && !now) from = this._music(list);
+    const old = from ? this._group(from) : null;
+    this._point(now ? this._lead(list[0]) : list.find((e) => old?.includes(e)) || list[0]);
+    const done = auto && now ? null : this._regroup(list, old);
     this._switched();
     return done;
   }
+  // Whose music these speakers go on with: what is shown now, or else the first of them that plays.
+  // Rather one that doesn't take the music from somebody else.
+  _music(list) {
+    if (this._plays(this._player) && this._group().some((e) => list.includes(e))) return this._player;
+    const on = this._byName(list).filter((e) => this._plays(e));
+    return on.find((e) => this._group(e).every((x) => list.includes(x))) || on[0] || list[0];
+  }
+  _byName(list) { return [...list].sort((a, b) => this._name(a).localeCompare(this._name(b))); }
   // Control this speaker from now on, on this device.
   _point(e) {
     this._chosen = e;
     try { localStorage.setItem("sonos-selector-player:" + this._config.entity, e); } catch (_) {}
     window.dispatchEvent(new CustomEvent("sonos-selector-player", { detail: { key: this._key, player: e, from: this } }));
   }
-  // Old: the group these speakers replace while it plays.
+  // Old: the speakers whose music goes on with these. Null: no music.
   _regroup(list, old) {
     const m = (this._moving = { list });
     m.done = this._regroupNow(list, old).catch((x) => x.message || String(x)).then((err) => {
@@ -350,28 +390,34 @@ class SonosSelectorCard extends HTMLElement {
     const call = (what, data) => this._hass.callService("media_player", what, data, undefined, false); // the card shows errors itself
     const until = async (test) => { for (let i = 0; i < 60 && !test(); i++) await new Promise((ok) => setTimeout(ok, 200)); return test(); };
     const alone = (e) => this._group(e).length === 1;
-    let first = list[0];
-    const stay = old ? this._group(old[0]).filter((e) => list.includes(e)) : [];
-    if (stay.length) { // the music goes on with those who stay, also when the leading speaker leaves
-      const out = this._group(old[0]).filter((e) => !list.includes(e));
-      if (out.length) {
-        await call("unjoin", { entity_id: out });
-        if (!(await until(() => out.every(alone) && sameSet(this._group(stay[0]), stay)))) return `${this._names(out)} didn't leave.`;
+    // Those they left must have noticed too. Otherwise Home Assistant waits for a group with them in it, and fails.
+    const leave = async (out) => {
+      if (!out.length) return "";
+      const seen = [...new Set([...this._speakers, ...out.flatMap((e) => this._group(e)), ...list])], gone = (e) => alone(e) && !seen.some((x) => x !== e && this._group(x).includes(e));
+      await call("unjoin", { entity_id: out });
+      return (await until(() => out.every(gone))) ? "" : `${this._names(out.filter((e) => !gone(e)))} didn't leave.`;
+    };
+    const quiet = !old;
+    let err = "";
+    if (quiet) { // who leaves a group leaves the music there
+      const out = list.filter((e) => this._group(e).some((x) => !list.includes(x)));
+      if ((err = await leave(out))) return err;
+      const lead = out[0] || list.find((e) => this._lead(e) === e && !this._plays(e)) || this._lead(list[0]);
+      if (!out.length && this._plays(lead)) {
+        await call("media_pause", { entity_id: lead });
+        if (!(await until(() => !this._plays(lead)))) return `${this._name(lead)} didn't pause.`;
       }
-      first = this._group(stay[0])[0];
-      list = [first, ...list.filter((e) => e !== first)];
+      old = [lead];
     }
-    const now = this._group(first);
-    // The leading speaker keeps its music. Whoever follows leaves: a speaker that isn't wanted here,
-    // and the wanted ones that are in another group.
-    const leave = list.length === 1 ? now.slice(1)
-      : [...new Set([...(now[0] === first ? now.filter((e) => !list.includes(e)) : [first]), ...list.slice(1).filter((e) => !alone(e) && !(now[0] === first && now.includes(e)))])];
-    if (leave.length) {
-      await call("unjoin", { entity_id: leave });
-      // Those they left must have noticed too. Otherwise Home Assistant waits for a group with them in it, and fails.
-      const seen = [...new Set([...this._speakers, ...now, ...list])], gone = (e) => alone(e) && !seen.some((x) => x !== e && this._group(x).includes(e));
-      if (!(await until(() => leave.every(gone)))) return `${this._names(leave.filter((e) => !gone(e)))} didn't leave.`;
-    }
+    old = this._group(old[0]);
+    // Music from others: they all play together for a moment, so that it never stops.
+    if (!old.some((e) => list.includes(e)) && (err = await this._regroupNow([...old, ...list], old))) return err;
+    // The music goes on with those who stay, also when the leading speaker leaves.
+    const stay = this._group(old[0]).filter((e) => list.includes(e));
+    if ((err = await leave(this._group(old[0]).filter((e) => !list.includes(e))))) return err;
+    if (!(await until(() => stay.every((e) => sameSet(this._group(e), stay))))) return `${this._names(stay)} didn't stay together.`;
+    const first = this._group(stay[0])[0];
+    if ((err = await leave(list.filter((e) => !stay.includes(e) && !alone(e))))) return err;
     const join = list.filter((e) => !this._group(first).includes(e));
     if (join.length) { // what counts is that they are together, not what Home Assistant says about it
       let fail = null;
@@ -402,22 +448,30 @@ class SonosSelectorCard extends HTMLElement {
     if (this._dialog === d) this._render();
     return ok;
   }
-  _members(m) { return [m.first, ...this._speakers.filter((e) => e !== m.first && m.on[e])]; }
+  _members(m) { return [...new Set([...this._speakers, ...(m.old || [])])].filter((e) => m.on[e]); }
+  // Whose music a new group gets: what was chosen, or else what is shown now, or the first of its speakers that plays.
+  _copyFrom(m) {
+    const all = this._sources, ok = (e) => (all.includes(e) ? e : null);
+    if (m.from !== undefined) return ok(m.from);
+    return ok(this._lead(this._player)) || ok(this._lead(this._byName(this._members(m)).find((e) => this._plays(e)) || this._player));
+  }
   // The form for a new group, or for this one.
   _editGroup(list) {
-    const d = this._dialog, kept = !!list && !!this._groups?.some((g) => sameSet(g.members, list));
-    d.make = { old: list || null, kept, first: list ? list[0] : this._player, on: Object.fromEntries((list || []).map((e) => [e, true])), name: list && this._label(list) !== this._names(list) ? this._label(list) : "" };
+    const d = this._dialog;
+    d.make = { old: list || null, on: Object.fromEntries((list || []).map((e) => [e, true])), name: list && this._label(list) !== this._names(list) ? this._label(list) : "" };
     d.error = this._err = null;
     this._render();
   }
   async _saveGroup() {
-    const d = this._dialog, m = d.make, list = this._members(m), now = m.old && this._isNow(m.old);
+    const d = this._dialog, m = d.make, list = this._members(m), now = m.old && this._isNow(m.old), from = m.old ? null : this._copyFrom(m);
+    if (list.length < 2) { d.error = "Choose at least two speakers."; this._render(); return; }
     if (!(await this._keep(list, true, { name: m.name.trim(), ...(m.old ? { old: m.old } : {}) })) || this._dialog !== d) return;
     if (!m.old) {
       this._dialog = null;
-      this._select(list);
+      this._select(list, from);
     } else {
       d.make = null;
+      d.sel = list;
       if (now && !sameSet(m.old, list)) {
         if (m.old.includes(this._player) && !list.includes(this._chosen)) this._point(list[0]);
         this._regroup(list, m.old);
@@ -426,10 +480,14 @@ class SonosSelectorCard extends HTMLElement {
     this._render();
   }
   async _deleteGroup() {
-    const d = this._dialog, list = d.make.old, now = this._isNow(list), first = this._group(list[0])[0];
+    const d = this._dialog, list = d.sel, now = this._isNow(list), first = this._lead(list[0]);
     if (!(await this._keep(list, false)) || this._dialog !== d) return;
-    d.make = null;
-    if (now) this._regroup([first]);
+    d.ask = false;
+    d.sel = null;
+    if (now) {
+      if (list.includes(this._player)) this._point(first);
+      this._regroup([first], list);
+    }
     this._render();
   }
 
@@ -652,8 +710,7 @@ class SonosSelectorCard extends HTMLElement {
   }
   _endStart() { this._start?.timers?.forEach(clearTimeout); this._start = null; }
   // Play or pause. The button is gray until Home Assistant says it happened.
-  _press() {
-    const to = this._state?.state === "playing" ? "paused" : "playing";
+  _press(to = this._state?.state === "playing" ? "paused" : "playing") {
     this._endPress();
     const w = (this._pressed = { to, timer: setTimeout(done, 15000) }), self = this;
     this._unmute(this._group());
@@ -661,7 +718,7 @@ class SonosSelectorCard extends HTMLElement {
     this._render();
     Promise.resolve(this._hass.callService("media_player", to === "playing" ? "media_play" : "media_pause", { entity_id: this._player })).catch(done);
   }
-  _checkPress() { const w = this._pressed; if (w && (this._state?.state === "playing") === (w.to === "playing")) { this._endPress(); this._redraw(); } }
+  _checkPress() { for (const [e, t] of Object.entries(this._turns || {})) if (this._plays(e) === (t.to === "playing")) t.done(); const w = this._pressed; if (w && (this._state?.state === "playing") === (w.to === "playing")) { this._endPress(); this._redraw(); } }
   _endPress() { clearTimeout(this._pressed?.timer); this._pressed = null; }
   // Draws now, or with the next update when the user is in the middle of something.
   _redraw() { if ((this._dialog && !this._liveDialog) || this._drag || this._pressing) this._shown = null; else this._render(); }
@@ -1458,16 +1515,15 @@ class SonosSelectorCard extends HTMLElement {
     const head = this.embedded || (moving && !(heading || this.page || many)) ? "" : `<div class="hd">
       ${this.page && !moving ? `<button class="ib" id="leave" title="Back" aria-label="Back">${icon(ICONS.back, 26)}</button>` : ""}<div class="title">${esc(heading)}</div>
       ${moving ? "" : `<button class="ib" id="search" title="Search music" aria-label="Search music">${icon(ICONS.search, 24)}</button>`}
-      ${many && !moving ? `<button class="room" id="room" aria-haspopup="true" aria-expanded="${!!this._menu}" title="Choose speaker"><span>${esc(this._label(this._moving?.list || group))}</span>${(this._moving?.list || group).length > 1 ? `<i class="gi">${icon(ICONS.link, 20)}</i>` : ""}${this._moving ? `<div class="sm"></div>` : icon(ICONS.down, 24)}</button>` : ""}</div>`;
+      ${many && !moving ? `<button class="room" id="room" aria-haspopup="true" aria-expanded="${!!this._menu}" title="Choose speaker"><span>${esc(this._label(this._moving?.list || group))}</span>${this._moving ? `<div class="sm"></div>` : icon(ICONS.down, 24)}</button>` : ""}</div>`;
     const menu = many && !moving ? `${this._menu ? `<div class="mb" id="mb"></div>` : ""}<div class="sps" ${this._menu ? "" : "hidden"}>${this._choices.map(({ list }) => {
-      const sel = list.includes(me) && this._isNow(list), off = list.some((e) => this._hass.states[e].state === "unavailable");
-      return `<button class="sp ${sel ? "me" : ""}" data-sp="${esc(list.join())}" aria-pressed="${sel}" ${off ? "disabled" : ""}>${this._whoHtml(list)}</button>`;
-    }).join("")}<button class="sp gr" id="group">${icon(ICONS.link, 20)}<span>Groups</span></button></div>` : "";
+      return this._rowHtml(list, "sp", list.includes(me) && this._isNow(list));
+    }).join("")}<div class="btns mf"><button class="b pri" id="group">Groups</button><button class="b red" id="pauseall" ${this._moving || !this._sources.some((e) => !this._turning(e)) ? "disabled" : ""}>Pause All</button></div></div>` : "";
     const skip = live && (inQueue || at.media_duration);
 
     // Rebuilding the DOM loses focus and scroll position; put them back afterwards.
     const root = this.shadowRoot, act = root.activeElement;
-    const focus = act && (act.id ? "#" + act.id : act.dataset.i ? `.slot[data-i="${act.dataset.i}"]` : ["sp", "g", "vol", "mem", "tr", "r"].filter((k) => act.dataset[k]).map((k) => `${act.closest(".dlg") ? ".dlg " : ""}[data-${k}="${act.dataset[k]}"]`)[0] || null);
+    const focus = act && (act.id ? "#" + act.id : act.dataset.i ? `.slot[data-i="${act.dataset.i}"]` : ["sp", "g", "tg", "vol", "mem", "tr", "r"].filter((k) => act.dataset[k]).map((k) => `${act.closest(".dlg") ? ".dlg " : ""}[data-${k}="${act.dataset[k]}"]`)[0] || null);
     const sel = ["lbl", "q", "gname"].includes(act?.id) ? [act.selectionStart, act.selectionEnd] : null;
     const scroll = root.querySelector(".dl")?.scrollTop;
     this._shown = this._all.map((e) => this._hass.states[e]);
@@ -1483,7 +1539,6 @@ class SonosSelectorCard extends HTMLElement {
         .room { font-size: 1.2em; font-weight: 500; max-width: 60%; height: 40px; padding: 0 4px 0 10px; gap: 4px; }
         .room span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .room svg { flex: none; }
-        .room .gi { flex: none; display: flex; }
         .room[aria-expanded=true] > svg { transform: rotate(180deg); }
         .room small { font-size: .75em; color: var(--primary-color); }
         .room:focus-visible, .ib:focus-visible, .cnt:focus-visible, .np .art:focus-visible, .tr:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
@@ -1553,7 +1608,21 @@ class SonosSelectorCard extends HTMLElement {
         .sp .on, .tr .on { flex: none; width: 18px; }
         .on .eq { height: 16px; }
         .sp.me { background: var(--secondary-background-color); font-weight: 500; }
-        .sp.gr { margin-top: 6px; border-top: 1px solid var(--divider-color); border-radius: 0 0 10px 10px; color: var(--primary-color); }
+        .spr { position: relative; }
+        .sp.tu { padding-right: 58px; }
+        .sp.in, .sp.in .who small { color: var(--disabled-text-color, #9e9e9e); }
+        .sp.in .who small { white-space: normal; }
+        .tg { position: absolute; top: 0; bottom: 0; right: 0; width: 52px; border: none; border-radius: 10px; padding: 0; background: none; color: var(--primary-text-color); cursor: pointer; display: flex; align-items: center; justify-content: center;
+          -webkit-tap-highlight-color: transparent; }
+        .tg.play { color: ${YELLOW}; }
+        .tg:disabled { color: var(--disabled-text-color, #9e9e9e); cursor: default; }
+        .tg:disabled .eq i { animation: none; }
+        .tg .on { width: 20px; }
+        .tg:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+        .btns.mf { margin: 6px 0 0; padding: 10px 6px 6px; border-top: 1px solid var(--divider-color); }
+        .btns.mf .b { flex: 1 1 0; }
+        .btns.four { flex-wrap: nowrap; }
+        .btns.four .b { flex: 1 1 0; min-width: 0; padding: 12px 4px; }
         .sp:disabled { opacity: .4; cursor: default; }
         .sp:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
         .tr { width: 100%; min-height: 52px; padding: 4px 16px 4px 8px; display: flex; align-items: center; gap: 8px; border: none; background: none; color: var(--primary-text-color); font: inherit; text-align: left; cursor: pointer; }
@@ -1612,8 +1681,7 @@ class SonosSelectorCard extends HTMLElement {
         .who b > span { flex: 0 1 auto; }
         .who b svg { color: var(--secondary-text-color); }
         .sp .who { padding: 6px 0; }
-        .pl { display: flex; align-items: center; gap: 10px; }
-        .gs .sp { margin: 0 -12px; width: calc(100% + 24px); }
+        .gs .spr { margin: 0 -12px; }
         .who small { font-size: .85em; font-weight: 400; color: var(--secondary-text-color); }
         .room .sm { flex: none; width: 18px; height: 18px; margin: 0 3px; }
         .fld select { padding: 12px; border-radius: 8px; border: 1px solid var(--divider-color); background: var(--card-background-color, #fff); color: var(--primary-text-color); font: inherit; }
@@ -1725,6 +1793,7 @@ class SonosSelectorCard extends HTMLElement {
         button.b { border: 1px solid var(--divider-color); background: transparent; color: var(--primary-text-color); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
         button.b:disabled { opacity: .5; cursor: default; }
         button.b.pri { background: var(--primary-color); color: var(--text-primary-color, #fff); border: none; }
+        button.b.red { background: var(--error-color, #db4437); color: #fff; border: none; }
         .msg { padding: 16px; color: var(--secondary-text-color); }
         .err { color: var(--error-color); }
         .df.form { flex: none; flex-direction: column; }
@@ -1800,24 +1869,26 @@ class SonosSelectorCard extends HTMLElement {
     const vol = this._gv && group.some((e) => this._vols?.[e]) ? this._gv.value : this._groupVol(group);
     return `<input class="rng" data-vol="*" type="range" min="0" max="100" value="${vol}" style="--v:${vol}%" aria-label="Volume of ${esc(this._label(group))}">`;
   }
+  // The group that is marked in the window, if it is still there.
+  _picked() { const s = this._dialog.sel; return (s && this._choices.find((x) => x.list.length > 1 && sameSet(x.list, s))?.list) || null; }
   _groupHtml() {
     const d = this._dialog, edit = this._canEdit, off = d.busy || this._moving ? "disabled" : "";
     const vol = (e) => `<div class="gs"><div class="vol ${this._hass.states[e].attributes.is_volume_muted ? "mut" : ""}">${this._volHtml(e)}</div></div>`;
-    if (d.make && !edit) return `<div class="sec">${this._members(d.make).filter((e) => this._hass.states[e]).map((e) => `<div class="gm">${this._whoHtml([e], { single: true })}</div>${vol(e)}`).join("")}</div>`;
+    if (d.make && !edit) return `<div class="sec">${this._members(d.make).filter((e) => this._hass.states[e]).map((e) => `<div class="gm">${this._whoHtml([e], true)}</div>${vol(e)}`).join("")}</div>`;
     if (d.make) {
-      const m = d.make;
+      const m = d.make, from = m.old ? null : this._copyFrom(m), list = this._members(m);
+      const stops = from && list.length > 1 ? this._group(from).filter((e) => !list.includes(e)) : [];
       return `<div class="sec"><label class="fld"><span class="hint">Name (optional)</span>
           <input type="text" id="gname" maxlength="60" autocomplete="off" value="${esc(m.name)}" placeholder="${esc(this._names(this._members(m)))}"></label></div>
-        <div class="sec"><label class="fld"><span class="hint">Leading speaker. The group plays its music.</span>
-          <select id="first">${this._speakers.map((e) => `<option value="${esc(e)}" ${e === m.first ? "selected" : ""}>${esc(this._name(e))}</option>`).join("")}</select></label>
-          <div class="pl">${this._whoHtml([m.first], { name: false, single: true })}</div>${vol(m.first)}</div>
-        <div class="sec"><div class="hint">Plays along:</div>${this._speakers.filter((e) => e !== m.first).map((e) => `<label class="tog gm">${this._whoHtml([e], { single: true })}
-          <input type="checkbox" role="switch" data-mem="${esc(e)}" aria-label="${esc(this._name(e))}" ${m.on[e] ? "checked" : ""}></label>${m.on[e] ? vol(e) : ""}`).join("")}</div>`;
+        <div class="sec"><div class="hint">Speakers:</div>${this._speakers.map((e) => `<label class="tog gm">${this._whoHtml([e], true)}
+          <input type="checkbox" role="switch" data-mem="${esc(e)}" aria-label="${esc(this._name(e))}" ${m.on[e] ? "checked" : ""}></label>${m.on[e] ? vol(e) : ""}`).join("")}</div>${m.old ? "" : `
+        <div class="sec"><label class="fld"><span class="hint">Copy music from</span>
+          <select id="from"><option value="">[None]</option>${this._sources.map((e) => `<option value="${esc(e)}" ${e === from ? "selected" : ""}>${esc([this._label(this._group(e)), this._what(e)].filter(Boolean).join(": "))}</option>`).join("")}</select></label>
+          ${stops.length ? `<div class="hint">The music moves to the new group, so it stops in ${esc(this._names(stops))}.</div>` : ""}</div>`}`;
     }
     const rows = this._choices.filter((x) => x.list.length > 1);
-    return `<div class="sec"><div class="hint">${rows.length ? `Tap a group to ${edit ? "change it" : "set the volume of each speaker"}.` : "No groups yet. A group can be chosen at the top, next to the speakers."}</div>
-        ${rows.length ? `<div class="gs">${rows.map(({ list }) => `<button class="sp" data-g="${esc(list.join())}" ${off}>${this._whoHtml(list)}</button>`).join("")}</div>` : ""}
-        ${edit ? `<div class="btns"><button class="b pri" id="newgroup" ${off}>New group</button></div>` : ""}
+    return `<div class="sec">${rows.length ? "" : `<div class="hint">No groups yet. A group can be chosen at the top, next to the speakers.</div>`}
+        ${rows.length ? `<div class="gs">${rows.map(({ list }) => this._rowHtml(list, "g", d.sel && sameSet(list, d.sel), off)).join("")}</div>` : ""}
         ${this._moving || d.busy ? `<div class="bar"></div>` : ""}${d.error || this._err ? `<div class="err">${esc(d.error || this._err)}</div>` : ""}</div>`;
   }
   _menuHtml() {
@@ -1864,12 +1935,16 @@ class SonosSelectorCard extends HTMLElement {
   }
   // Below the scrolling part, so Save is always in view.
   _formFoot() {
-    const mk = this._dialog.view === "group" && this._dialog.make;
-    if (mk) {
+    const mk = this._dialog.make, edit = this._canEdit;
+    if (this._dialog.view === "group") {
       const { busy, error } = this._dialog, err = error ? `<div class="err">${esc(error)}</div>` : "", off = busy || this._moving;
-      if (!this._canEdit) return `<div class="df form"><div class="btns"><button class="b" id="nogroup">Back</button></div></div>`;
-      if (mk.ask) return `<div class="df form">${err}<div>Delete ${esc(this._label(mk.old))}?${this._isNow(mk.old) ? " The speakers then play on their own again." : ""}</div><div class="btns"><button class="b pri" id="gdel" ${off ? "disabled" : ""}>Delete</button><button class="b" id="gkeep">Cancel</button></div></div>`;
-      return `<div class="df form">${err}<div class="btns"><button class="b pri" id="create" ${off || this._members(mk).length < 2 ? "disabled" : ""}>${mk.old ? "Save" : "Create"}</button>${mk.kept ? `<button class="b" id="gask" ${off ? "disabled" : ""}>Delete</button>` : ""}<button class="b" id="nogroup">Cancel</button></div></div>`;
+      if (!mk) {
+        const sel = this._picked(), no = off || !sel ? "disabled" : "";
+        if (this._dialog.ask && sel) return `<div class="df form"><div>Delete ${esc(this._label(sel))}?${this._isNow(sel) ? " The speakers then play on their own again." : ""}</div><div class="btns"><button class="b red" id="gdel" ${no}>Delete</button><button class="b" id="gkeep">Cancel</button></div></div>`;
+        return `<div class="df form"><div class="btns four">${edit ? `<button class="b pri" id="newgroup" ${off ? "disabled" : ""}>New</button>` : ""}<button class="b" id="gedit" ${no}>${edit ? "Edit" : "Volume"}</button>${edit ? `<button class="b red" id="gask" ${no}>Delete</button>` : ""}<button class="b" id="gclose">Close</button></div></div>`;
+      }
+      if (!edit) return `<div class="df form"><div class="btns"><button class="b" id="nogroup">Back</button></div></div>`;
+      return `<div class="df form">${err}<div class="btns"><button class="b pri" id="create" ${off ? "disabled" : ""}>${mk.old ? "Save" : "Create"}</button><button class="b" id="nogroup">Cancel</button></div></div>`;
     }
     const f = this._dialog.form;
     if (this._dialog.view !== "form" || f.loading || (!f.edit && !f.data)) return "";
@@ -2069,7 +2144,9 @@ class SonosSelectorCard extends HTMLElement {
     });
     });
     const group = r.getElementById("group");
-    if (group) group.onclick = () => { this._menu = false; this._dialog = { view: "group" }; this._err = null; this._render(); };
+    if (group) group.onclick = () => { this._menu = false; this._dialog = { view: "group", sel: this._group() }; this._err = null; this._render(); };
+    click("pauseall", () => this._pauseAll());
+    r.querySelectorAll("[data-tg]").forEach((el) => (el.onclick = () => this._turn(el.dataset.tg)));
 
     this._readLists();
     if (!this._dialog) return;
@@ -2093,21 +2170,23 @@ class SonosSelectorCard extends HTMLElement {
       on("q", (e) => { if (e.key === "Enter") { e.target.blur(); this._typed(true); } }, "onkeydown"); // blur: puts the phone's keyboard away
     }
     if (d.view === "group") {
-      const at = (key) => r.querySelectorAll(`[data-${key}]`), ask = (v) => () => { d.make.ask = v; d.error = null; this._render(); };
+      const at = (key) => r.querySelectorAll(`[data-${key}]`), ask = (v) => () => { d.ask = v; d.error = null; this._render(); };
       on("newgroup", () => this._editGroup(null));
-      at("g").forEach((el) => (el.onclick = () => this._editGroup(el.dataset.g.split(","))));
+      at("g").forEach((el) => (el.onclick = () => { d.sel = el.dataset.g.split(","); d.ask = false; this._render(); }));
+      on("gedit", () => { const g = this._picked(); if (g) this._editGroup(g); });
+      on("gclose", () => this._closeDialog());
       on("nogroup", () => { d.make = null; d.error = null; this._render(); });
       on("create", () => this._saveGroup());
       on("gask", ask(true));
       on("gkeep", ask(false));
       on("gdel", () => this._deleteGroup());
       on("gname", (e) => (d.make.name = e.target.value), "oninput");
-      at("mem").forEach((el) => (el.onchange = () => { d.make.on[el.dataset.mem] = el.checked; this._render(); }));
-      const sel = r.getElementById("first");
+      at("mem").forEach((el) => (el.onchange = () => { d.make.on[el.dataset.mem] = el.checked; d.error = null; this._render(); }));
+      const sel = r.getElementById("from");
       if (sel) { // drawing again would close the list
         sel.onpointerdown = sel.onfocus = () => (this._drag = true);
         sel.onblur = () => { this._drag = false; };
-        sel.onchange = () => { this._drag = false; d.make.first = sel.value; this._render(); };
+        sel.onchange = () => { this._drag = false; d.make.from = sel.value || null; this._render(); };
       }
     }
     on("services", () => this._openServices());
