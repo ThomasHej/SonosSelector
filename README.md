@@ -51,7 +51,7 @@ window (or *Settings → Devices & services → Sonos Selector → Configure*). 
   - **Search Music** - see above.
   - **Select from Library** - paste a Spotify link (*Share > Copy link* on a playlist, album or track), or pick one of your
     Sonos favorites or playlists. *More sources in Home Assistant* opens HA's media browser (radio, local music, ...).
-  - **Delete current picture**, **Upload new picture**, **Edit Options** (name, show name, picture, shuffle, repeat) or **Clear button**.
+  - **Delete current picture**, **Upload new picture**, **Edit Options** (name, show name, picture, shuffle, repeat, live playlist) or **Clear button**.
   - Under the picture, **Generate new** makes a 2x2 collage from four other random covers, and **Restore original** goes back
     to the picture the button had first.
 - **Move and resize buttons** (in the long-press menu, or in the card editor when you edit the dashboard): drag a button to
@@ -81,16 +81,30 @@ window (or *Settings → Devices & services → Sonos Selector → Configure*). 
     the names follows the track; drag it to move in the track.
     Tap the position in the queue (`3/10`) for the whole list, and tap a track there to play it.
     Drag a track to another place: by its number, anywhere with a mouse, or after holding it a moment with a finger. The three dots give
-    *Play*, *Play next*, *Skip* (moves it to just before the track that plays) and *Delete*. With shuffle on this only counts until the playlist is
-    started again. With shuffle off, a dragged track keeps its new place, for everyone; the other three only count for now.
-    The playlist itself, on Spotify, YouSee Musik or Sonos, is never changed. The arrows skip back and forward.
+    *Play*, *Play next*, *Hide track* and *Delete*. A hidden track stays in the list, in gray, and is passed over until you
+    choose *Unhide track*. Hidden and deleted tracks are remembered for the button, and so is a dragged track when shuffle is
+    off. *Play next*, and dragging while shuffled, only count for now. The same goes for all changes to music that wasn't
+    started with one of your own buttons, or when you may not change the buttons. The playlist itself, on Spotify, YouSee
+    Musik or Sonos, is never changed. The arrows skip back and forward.
     Radio shows the current song when the station sends it, otherwise the program and what it is about, if the radio service
     tells (DR LYD does). Tap the cover to read all of it.
   - Play/pause and volume. The icon shows the state: a yellow play icon while playing, a blue pause icon when paused. After a
     press it is gray until the speaker has done it. If a speaker was muted elsewhere, using any of these unmutes it.
 
-Shuffle queues the tracks in a new random order on every tap, so the position counts 1/10, 2/10, ...
-If you turn on shuffle in the Sonos app instead, Sonos reports positions in the original order, so the number jumps.
+Shuffle is Sonos' own: every tap on a button starts with a random track, and you can turn shuffle on and off in the Sonos app
+while it plays.
+
+### Live playlists
+
+A button with a playlist from Spotify, YouSee Musik or Sonos follows the original: tracks the originator adds or removes come
+along, and your own order, hidden and deleted tracks stay as you left them. In *Edit Options*:
+
+- **Use live playlist** off keeps the playlist as it is now, as a local copy. A captured playlist is always local.
+- **Undo my changes** brings back the original order and all tracks.
+
+If the original can't be read, you hear it as it was the last time. If it still can't be read an hour later, the button
+switches to a local copy for good, and the card says so. The first time this takes Sonos half a second per track, so the music
+starts with a few and the others are added while it plays.
 
 Pictures are stored as small copies, so they keep working when Sonos is off.
 The integration (not your phone) talks to the speakers, so only Home Assistant needs to reach them.

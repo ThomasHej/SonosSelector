@@ -11,7 +11,6 @@ import io
 import random
 import re
 import threading
-import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 from uuid import uuid4
@@ -20,19 +19,18 @@ from xml.etree import ElementTree
 import requests
 
 try:
+    from . import lists
     from .const import PLAYLIST_PREFIX
-    from .search import artwork, found, note, unnamed
+    from .search import artwork, found, note, queued, unnamed
 except ImportError:  # imported as a flat module when testing without HA
+    import lists
     from const import PLAYLIST_PREFIX
-    from search import artwork, found, note, unnamed
+    from search import artwork, found, note, queued, unnamed
 
 SIZE = 300
-HEAD_START = 10  # tracks to shuffle before the music starts; about 30 ms each
+NOTHING = "Sonos couldn't load any tracks from it."
 
-# Which play request is the latest per speaker, so an older one stops shuffling the queue.
-_latest: dict[str, int] = defaultdict(int)
-_locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
-_shuffling: dict[str, int] = {}  # the play request whose queue is still being shuffled
+_locks: dict[str, threading.Lock] = defaultdict(threading.Lock)  # per speaker, to change its queue
 
 
 def _fetch(base: str, uri: str | None):
@@ -163,26 +161,61 @@ def _link_source(link: str) -> tuple[str, str]:
     return sent["EnqueuedURI"], sent["EnqueuedURIMetaData"]
 
 
-def _expand(c, uri: str, meta: str) -> list:
-    """Tracks of a music service playlist or album.
-
-    Only Sonos can list them, so load it into a temporary playlist; the queue isn't touched.
-    """
-    temp = c.create_sonos_playlist(f"{PLAYLIST_PREFIX}temp {uuid4().hex[:8]}")
+def _copy(c, uri: str, meta: str, title: str) -> tuple:
+    """Put a playlist or album in a new Sonos playlist; the queue isn't touched. Returns it and its tracks."""
+    made = c.create_sonos_playlist(title)
     try:
         c.avTransport.AddURIToSavedQueue(
             [
                 ("InstanceID", 0),
                 ("UpdateID", 0),
-                ("ObjectID", temp.item_id),
+                ("ObjectID", made.item_id),
                 ("EnqueuedURI", uri),
                 ("EnqueuedURIMetaData", meta),
                 ("AddAtIndex", 4294967295),
             ]
         )
-        return _tracks(c, temp)
-    finally:
-        c.remove_sonos_playlist(temp)
+        return made, _tracks(c, made)
+    except Exception:
+        c.remove_sonos_playlist(made)
+        raise
+
+
+def _expand(c, uri: str, meta: str) -> list:
+    """Tracks of a music service playlist or album. Only Sonos can list them."""
+    temp, tracks = _copy(c, uri, meta, f"{PLAYLIST_PREFIX}temp {uuid4().hex[:8]}")
+    c.remove_sonos_playlist(temp)
+    return tracks
+
+
+def _origin(c, kind: str, ref: str, meta: str) -> tuple[str, str]:
+    """The uri and metadata of a playlist or album, as Sonos wants them."""
+    if kind == "link":
+        return _link_source(spotify_link(ref))
+    if kind == "playlist":
+        from soco.data_structures import to_didl_string
+
+        saved = _saved_playlist(c, ref)
+        return _uri(saved), to_didl_string(saved)
+    return ref, meta
+
+
+def readable(ip: str, kind: str, ref: str, meta: str) -> bool:
+    """Whether the original is still there. Raises when it isn't."""
+    c = _coordinator(ip)
+    if not (_tracks(c, _saved_playlist(c, ref)) if kind == "playlist" else _expand(c, *_origin(c, kind, ref, meta))):
+        raise ValueError(NOTHING)
+    return True
+
+
+def freeze(ip: str, kind: str, ref: str, meta: str, name: str) -> dict:
+    """Copy a playlist as it is now to a Sonos playlist of our own."""
+    c = _coordinator(ip)
+    made, tracks = _copy(c, *_origin(c, kind, ref, meta), _new_title(c, name))
+    if not tracks:
+        c.remove_sonos_playlist(made)
+        raise ValueError(NOTHING)
+    return {"copy": made.title, "last": _listed(tracks)}
 
 
 def picture(ip: str, kind: str, ref: str, meta: str, exclude: list[str], report=_silent) -> dict:
@@ -369,6 +402,12 @@ def capture(ip: str, name: str) -> dict:
     c = _coordinator(ip)
     if _media(c)[0] != "playlist":
         raise ValueError("The playlist is no longer playing.")
+    full = _new_title(c, name)
+    c.create_sonos_playlist_from_queue(full)
+    return {"id": full, "type": "playlist"}
+
+
+def _new_title(c, name: str) -> str:
     title = _clean_title(name)
     taken = {p.title for p in c.get_sonos_playlists(complete_result=True)}
     full = PLAYLIST_PREFIX + title
@@ -376,15 +415,7 @@ def capture(ip: str, name: str) -> dict:
     while full in taken:
         full = f"{PLAYLIST_PREFIX}{title} ({n})"
         n += 1
-    c.create_sonos_playlist_from_queue(full)
-    return {"id": full, "type": "playlist"}
-
-
-def _start(c, mode: str) -> None:
-    """Play the queue from the top. The mode can only be set once the queue is selected."""
-    c.play_from_queue(0, start=False)
-    c.play_mode = mode
-    c.play()
+    return full
 
 
 def _tracks(c, playlist) -> list:
@@ -430,199 +461,325 @@ def _move(c, source: int, target: int) -> None:
         )
 
 
-def _shuffle_rest(c, token: int, size: int) -> None:
-    """Shuffle the queue behind the head start, unless something else took over the queue."""
-    try:
-        for i in range(HEAD_START, size - 1):
-            with _locks[c.uid]:
-                if _latest[c.uid] != token or (i % 5 == 0 and c.queue_size != size):
-                    return
-                _move(c, random.randrange(i, size), i)
-    finally:
-        if _shuffling.get(c.uid) == token:
-            del _shuffling[c.uid]
+def _plan(tracks: list[dict], changes: dict) -> tuple[list[int], list[dict]]:
+    """Which tracks (index) come in the queue, in which order, and the hidden ones."""
+    keys = [track_key(t["uri"]) for t in tracks]
+    names = lists.ids(keys)
+    order = lists.arrange(keys, changes)
+    if not order:
+        raise ValueError("You deleted all tracks of this playlist. Undo my changes in Edit Options brings them back.")
+    hidden = [i for i in order if i in set(changes["hidden"])]
+    if len(hidden) == len(order):  # the others were taken out of the playlist
+        hidden = []
+    place = {name: i for i, name in enumerate(names)}
+    ghosts = lists.ghosts(order, hidden, {i: tracks[place[i]] for i in hidden})
+    return [place[i] for i in order if i not in set(hidden)], ghosts
 
 
-def wanted(keys: list[str], order: list[str]) -> list[int]:
-    """Which track (index in keys) comes where, to follow a saved order.
-
-    Tracks that are gone are skipped. New ones come after the track they follow in the playlist.
-    """
-    places = defaultdict(list)
-    for i, key in enumerate(keys):
-        places[key].append(i)
-    result = [places[key].pop(0) for key in order if places.get(key)]
-    for i in sorted(i for rest in places.values() for i in rest):
-        result.insert(result.index(i - 1) + 1 if i else 0, i)
-    return result
-
-
-def _arrange(c, keys: list[str], order: list[str]) -> list[int]:
-    """Put the queue in a saved order with as few moves as possible. Returns wanted()."""
-    target = wanted(keys, order)
-    # The longest row of tracks that already follow each other can stay where it is.
-    best: list[tuple[int, int]] = []  # length and previous place, for each place
-    for p, i in enumerate(target):
-        length, prev = max(((best[q][0], q) for q in range(p) if target[q] < i), default=(0, -1))
-        best.append((length + 1, prev))
-    stay, p = set(), max(range(len(best)), key=lambda q: best[q][0], default=-1)
-    while p >= 0:
-        stay.add(target[p])
-        p = best[p][1]
-    now = list(range(len(keys)))
+def _arrange(c, size: int, target: list[int]) -> None:
+    """Change the queue, which holds a playlist of this size, to these tracks in this order."""
+    now = list(range(size))
+    for i in sorted(set(now) - set(target), reverse=True):
+        c.remove_from_queue(i)
+        now.pop(i)
+    stay = lists.steady(target)
     for p, i in enumerate(target):
         if i in stay:
             continue
         source = now.index(i)
         now.pop(source)
-        place = now.index(target[p - 1]) + 1 if p else 0
-        now.insert(place, i)
-        _move(c, source, place)
-    return target
+        to = now.index(target[p - 1]) + 1 if p else 0
+        now.insert(to, i)
+        _move(c, source, to)
 
 
-def _add_uri(c, uri: str, meta: str) -> None:
+def _add_uri(c, uri: str, meta: str, place: int = 0) -> None:
     c.avTransport.AddURIToQueue(
         [
             ("InstanceID", 0),
             ("EnqueuedURI", uri),
             ("EnqueuedURIMetaData", meta),
-            ("DesiredFirstTrackNumberEnqueued", 0),
+            ("DesiredFirstTrackNumberEnqueued", place),  # 0: last
             ("EnqueueAsNext", 0),
         ]
     )
 
 
-def play(ip: str, kind: str, ref: str, meta: str, shuffle: bool, repeat: bool, order: list[str] | None = None):
-    """Play a preset. Returns (track uris, function that shuffles the rest or None).
+def _again(track: dict) -> tuple[str, str]:
+    """The uri and metadata to queue a track that was in the queue before."""
+    if m := re.search(r"spotify:track:(\w+)", unquote(track["uri"])):
+        return _link_source(f"https://open.spotify.com/track/{m[1]}")
+    return queued(track["uri"], track["title"])
 
-    Order: the tracks as somebody arranged them (see move_in), when it isn't shuffled.
+
+def _fill(c, source, memo: dict) -> tuple[list[dict] | None, Exception | None]:
+    """Put the playlist in the queue. Returns its tracks, and why the original couldn't be read.
+
+    Then it is the copy, if there is one. Without tracks only memo["last"] is left to play.
+    """
+    from soco.exceptions import SoCoException
+
+    lost = None
+    if memo["live"] or not (memo["copy"] or memo["last"]):
+        try:
+            add = source()
+            c.clear_queue()
+            add()
+            if c.queue_size:
+                return _selected(c), None
+            lost = ValueError(NOTHING)
+        except (SoCoException, ValueError) as err:
+            lost = err
+        if not memo["last"]:
+            raise lost
+    c.clear_queue()
+    if memo["copy"]:
+        try:
+            c.add_to_queue(_saved_playlist(c, memo["copy"]))
+            if c.queue_size:
+                return _selected(c), lost
+        except (SoCoException, ValueError):
+            pass
+        memo["copy"] = None
+    return None, lost
+
+
+def put(ip: str, tracks: list[dict]) -> int:
+    """Add tracks at the end of the queue. Sonos takes half a second for each. Returns how many it took."""
+    from soco.exceptions import SoCoException
+
+    c, done = _coordinator(ip), 0
+    with _locks[c.uid]:
+        for track in tracks:
+            try:
+                _add_uri(c, *_again(track))
+                done += 1
+            except SoCoException:  # the music service doesn't have it any more
+                pass
+    return done
+
+
+def rebuild(ip: str, tracks: list[dict], name: str) -> str:
+    """Make a Sonos playlist of our own from these tracks. Takes as long as put()."""
+    from soco.exceptions import SoCoException
+
+    c = _coordinator(ip)
+    made = c.create_sonos_playlist(_new_title(c, name))
+    update, place = 0, 0
+    for track in tracks:
+        uri, meta = _again(track)
+        try:
+            update = c.avTransport.AddURIToSavedQueue(
+                [
+                    ("InstanceID", 0),
+                    ("UpdateID", update),
+                    ("ObjectID", made.item_id),
+                    ("EnqueuedURI", uri),
+                    ("EnqueuedURIMetaData", meta),
+                    ("AddAtIndex", 4294967295),
+                ]
+            )["NewUpdateID"]
+            place += 1
+        except SoCoException:
+            pass
+    if not place:
+        c.remove_sonos_playlist(made)
+        raise ValueError(NOTHING)
+    return made.title
+
+
+def _selected(c) -> list[dict]:
+    """Select the queue, in its own order, and read it. The play mode can only be set after that."""
+    c.play_from_queue(0, start=False)
+    c.play_mode = "NORMAL"
+    return _listed(_queue(c))
+
+
+def new_memo() -> dict:
+    """What is known about a playlist.
+
+    live: follow the original, otherwise play the copy. copy: a Sonos playlist of our own. last: its
+    tracks when it was read, without our changes. failed: since when the original can't be read.
+    """
+    return {**lists.empty(), "live": True, "copy": None, "last": [], "failed": None}
+
+
+def play(ip: str, kind: str, ref: str, meta: str, shuffle: bool, repeat: bool, memo: dict | None = None) -> dict:
+    """Play a preset.
 
     Kinds: playlist (saved Sonos playlist, ref is its title), container (album or playlist of
     a music service), link (Spotify link), track, and radio/input (played without a queue).
 
-    Shuffle: the queue itself is put in random order and played straight through, because with
-    Sonos' own shuffle the queue position jumps around instead of counting 1, 2, 3...
-    The tracks are moved, not queued one by one: that loses the music service account and
-    then Sonos can't play them.
+    Memo: see new_memo(), with the name for a copy, and order from up to v0.47. Returns it as it
+    is now, with lost, the hidden tracks ("ghosts"), and when it had to be put together from the
+    tracks of the last time, those still to be added with put() ("rest").
+
+    Shuffle is Sonos' own, which starts with the track that is selected. So that is any of them.
     """
     c = _coordinator(ip)
-    if kind == "playlist":
-        add = partial(c.add_to_queue, _saved_playlist(c, ref))
-    elif kind == "link":
-        add = partial(_add_uri, c, *_link_source(spotify_link(ref)))
-    elif kind == "track" and (m := re.search(r"spotify:track:(\w+)", unquote(ref))):
-        # The metadata of a playing track has no account either; a link does.
-        add = partial(_add_uri, c, *_link_source(f"https://open.spotify.com/track/{m[1]}"))
-    else:
-        add = partial(_add_uri, c, ref, meta)
+    memo = {"name": "", "order": None, **new_memo(), **(memo or {}), "lost": False, "ghosts": [], "rest": None}
+    if kind in ("radio", "input"):
+        with _locks[c.uid]:
+            c.play_uri(ref, meta)
+        return memo
+
+    def source():
+        """What puts it in the queue."""
+        if kind == "playlist":
+            return partial(c.add_to_queue, _saved_playlist(c, ref))
+        if kind == "track" and (m := re.search(r"spotify:track:(\w+)", unquote(ref))):
+            # The metadata of a playing track has no account either; a link does.
+            return partial(_add_uri, c, *_link_source(f"https://open.spotify.com/track/{m[1]}"))
+        return partial(_add_uri, c, *_origin(c, kind, ref, meta))
 
     with _locks[c.uid]:
-        _latest[c.uid] += 1
-        token = _latest[c.uid]
-        _shuffling.pop(c.uid, None)
-        if kind in ("radio", "input"):
-            c.play_uri(ref, meta)
-            return [ref], None
-        c.clear_queue()
-        add()
-        uris = [_uri(t) for t in _queue(c)]
-        size = len(uris)
-        if not size:
-            raise ValueError("Sonos couldn't load any tracks from it.")
-        mode = "REPEAT_ALL" if repeat else "NORMAL"
+        tracks, lost = _fill(c, source, memo)
+        memo["lost"] = lost is not None
+        memo["last"] = tracks or memo["last"]
+        if memo["order"]:
+            memo |= lists.from_order([track_key(t["uri"]) for t in memo["last"]], memo["order"])
+        target, memo["ghosts"] = _plan(memo["last"], memo)
+        if tracks:
+            _arrange(c, len(tracks), target)
+    if not tracks:
+        memo["rest"] = [memo["last"][i] for i in target]
         if shuffle:
-            try:
-                for i in range(min(HEAD_START, size - 1)):
-                    _move(c, random.randrange(i, size), i)
-            except Exception:  # noqa: BLE001 - use Sonos' own shuffle instead
-                mode = "SHUFFLE" if repeat else "SHUFFLE_NOREPEAT"
-        elif order:
-            try:
-                uris = [uris[i] for i in _arrange(c, [track_key(u) for u in uris], order)]
-            except Exception:  # noqa: BLE001 - then in the playlist's own order
-                uris = [_uri(t) for t in _queue(c)]
-        _start(c, mode)
-        more = shuffle and not mode.startswith("SHUFFLE") and size - 1 > HEAD_START
-        if more:
-            _shuffling[c.uid] = token
-    return uris, partial(_shuffle_rest, c, token, size) if more else None
+            random.shuffle(memo["rest"])
+        ready = 0
+        while ready < 2 and memo["rest"]:  # enough to start with
+            ready += put(ip, [memo["rest"].pop(0)])
+        if not ready:
+            raise lost or ValueError(NOTHING)
+    with _locks[c.uid]:
+        if shuffle:
+            c.play_from_queue(random.randrange(c.queue_size), start=False)
+            c.play_mode = "SHUFFLE" if repeat else "SHUFFLE_NOREPEAT"
+        else:
+            c.play_from_queue(0, start=False)
+            c.play_mode = "REPEAT_ALL" if repeat else "NORMAL"
+        c.play()
+    return memo
 
 
-def queue(ip: str) -> list[dict]:
-    """The tracks in the queue."""
+def queue(ip: str, ghosts: dict[str, list[dict]] | None = None) -> list[dict]:
+    """The tracks in the queue. Ghosts: the hidden tracks to show in it, by fingerprint."""
+    hidden = ghosts.get(fingerprint(ip), []) if ghosts else []
     c = _coordinator(ip)
     with _locks[c.uid]:  # not while tracks are being moved
-        return _listed(_queue(c))
+        tracks = _listed(_queue(c))
+        return [_row(tracks, hidden, x) for x in _shown(tracks, hidden, bool(hidden) and _is_shuffled(c))]
+
+
+def _is_shuffled(c) -> bool:
+    return c.play_mode.startswith("SHUFFLE")
+
+
+def _shown(tracks: list[dict], ghosts: list[dict], shuffled: bool) -> list[tuple[bool, int]]:
+    return lists.show([track_key(t["uri"]) for t in tracks], ghosts, shuffled)
+
+
+def _row(tracks: list[dict], ghosts: list[dict], where: tuple[bool, int]) -> dict:
+    real, i = where
+    return tracks[i] if real else {**{k: ghosts[i][k] for k in ("title", "artist", "uri")}, "hidden": True}
 
 
 def _listed(tracks: list) -> list[dict]:
     return [{"title": t.title or "", "artist": getattr(t, "creator", "") or "", "uri": _uri(t)} for t in tracks]
 
 
-def _nearest(items: list[str], item: str, index: int) -> int | None:
-    """Where this is in the list, closest to the index."""
-    return min((i for i, x in enumerate(items) if x == item), key=lambda i: abs(i - index), default=None)
-
-
-def move_in(order: list[str], tracks: list[str], at: int) -> list[str]:
-    """The order, with the track that is now at this place in the queue moved there as well.
-
-    The queue may have been changed for this time only, so the track is put behind the one it
-    follows now.
-    """
-    key = tracks[at]
-    if (source := _nearest(order, key, at)) is None:
-        return order
-    rest = order[:source] + order[source + 1 :]
-    for before in reversed(range(at)):
-        if (place := _nearest(rest, tracks[before], before)) is not None:
-            return [*rest[: place + 1], key, *rest[place + 1 :]]
-    return [key, *rest]
-
-
-def edit(ip: str, action: str, index: int, uri: str, to: int = 0) -> dict:
-    """Change the queue. Returns its tracks, their keys, and where the track is now.
+def edit(
+    ip: str, action: str, index: int, uri: str, to: int = 0, ghosts: list[dict] = (), order: list[str] = ()
+) -> dict:
+    """Change the queue. Index and to are places in the list as shown, with the hidden tracks.
 
     move: to this place. next: right after the track that plays. skip: just before it, so it is
-    passed over. delete: out of the queue. The music goes on in all cases.
+    passed over (up to v0.47). delete and hide: out of the queue. unhide: back in it. The music
+    goes on in all cases.
+
+    Order: the keys of the playlist unshuffled. Returns the list, the hidden tracks, and what
+    lists.record() needs.
     """
     c = _coordinator(ip)
-    for _ in range(300):  # a track that is moved now would be shuffled away again
-        if c.uid not in _shuffling:
-            break
-        time.sleep(0.1)
+    problem = None
     with _locks[c.uid]:
-        uris = [_uri(t) for t in _queue(c)]
-        at = _nearest(uris, uri, index)
+        tracks = _listed(_queue(c))
+        selected = _media_uri(c).startswith("x-rincon-queue:")
+        shuffled = _is_shuffled(c)
+        ghosts = [dict(g) for g in ghosts]
+        shown = _shown(tracks, ghosts, shuffled)
+        rows = [{**_row(tracks, ghosts, x), "ghost": None if x[0] else ghosts[x[1]]} for x in shown]
+        at = lists.nearest([(r["uri"], r["ghost"] is not None) for r in rows], (uri, action == "unhide"), index)
+        if at is None:
+            at = lists.nearest([r["uri"] for r in rows], uri, index)
         if at is None:
             raise ValueError("That track is no longer in the queue.")
-        before = [track_key(u) for u in uris]
-        if action != "delete" and c.play_mode.startswith("SHUFFLE"):
-            raise ValueError("Shuffle is on in the Sonos app. Turn it off there to change the order.")
+        row = rows.pop(at)
+        ghost, i = row["ghost"], shown[at][1]
+        was = ghost is not None
         now = -1
-        if (_media_uri(c)).startswith("x-rincon-queue:"):
+        if selected:
             now = int(c.avTransport.GetPositionInfo([("InstanceID", 0), ("Channel", "Master")])["Track"]) - 1
-        if action == "delete":
-            if at == now and len(uris) > 1 and c.get_current_transport_info()["current_transport_state"] == "PLAYING":
+        if action == "move":
+            to = max(0, min(to, len(rows)))
+        elif action in ("next", "skip"):
+            if now < 0:
+                raise ValueError("The queue isn't playing.")
+            if ghost:
+                raise ValueError("That track is hidden.")
+            to = at
+            if i != now:
+                to = next(k for k, x in enumerate(x for x in shown if x != (True, i)) if x == (True, now)) + (action == "next")
+        else:
+            to = at
+        real = sum(r["ghost"] is None for r in rows[:to])  # its place in the queue
+        if action in ("delete", "hide") and not ghost:
+            if action == "hide" and len(tracks) < 2:
+                raise ValueError("This is the only track left, so it can't be hidden.")
+            if i == now and len(tracks) > 1 and c.get_current_transport_info()["current_transport_state"] == "PLAYING":
                 try:
                     c.next()
                 except Exception:  # noqa: BLE001 - it is the last one
                     pass
-            c.remove_from_queue(at)
-        else:
-            if action == "move":
-                to = max(0, min(to, len(uris) - 1))
-            elif now < 0:
-                raise ValueError("The queue isn't playing.")
-            elif at == now:
-                to = at
-            else:  # the track that plays moves up one when this one was above it
-                to = now - (at < now) + (action == "next")
-            _move(c, at, to)
-            at = to
-        tracks = _queue(c)
-    return {"tracks": _listed(tracks), "at": at, "before": before, "after": [track_key(_uri(t)) for t in tracks]}
+            c.remove_from_queue(i)
+            if action == "hide":
+                ghost = row["ghost"] = {"title": row["title"], "artist": row["artist"], "uri": row["uri"], "now": None, "home": None}
+        elif action == "unhide":
+            if ghost:
+                try:
+                    _add_uri(c, *_again(ghost), real + 1)
+                    page = _listed(c.get_queue(start=real, max_items=1))
+                    if not page or track_key(page[0]["uri"]) != track_key(uri) or c.queue_size != len(tracks) + 1:
+                        raise ValueError(NOTHING)
+                except Exception:  # noqa: BLE001 - no reason to keep it hidden
+                    problem = "Sonos can't put that track back right now. It is there again the next time the playlist is started."
+                row["ghost"] = None
+        elif action != "delete" and not ghost:
+            _move(c, i, real)
+        shown_keys = [track_key(r["uri"]) for r in rows]
+        if action != "delete" and not problem:
+            rows.insert(to, row)
+        keys, is_real = [track_key(r["uri"]) for r in rows], [r["ghost"] is None for r in rows]
+        left = []
+        for k, r in enumerate(rows):
+            if g := r["ghost"]:
+                g["now"] = lists.around_ghost(keys, is_real, k)
+                if not shuffled:
+                    g["home"] = g["now"]
+                elif (home := lists.nearest(list(order), keys[k], k)) is not None:
+                    g["home"] = lists.around_ghost(order, [True] * len(order), home)
+                elif not g["home"]:
+                    g["home"] = g["now"]
+                left.append(g)
+        tracks = _listed(_queue(c))
+        result = [_row(tracks, left, x) for x in _shown(tracks, left, shuffled)]
+    return {
+        "tracks": result,
+        "at": to,
+        "ghosts": left,
+        "shuffled": shuffled,
+        "problem": problem,
+        "record": (track_key(uri), at, shown_keys, to, was),
+    }
 
 
 def _media_uri(c) -> str:

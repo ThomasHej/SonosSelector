@@ -179,6 +179,20 @@ _QUEUED = {  # how Sonos wants what goes in the queue: id prefix and class
 }
 
 
+def queued(uri: str, title: str) -> tuple[str, str]:
+    """The uri and metadata to put a track back in the queue that was there before.
+
+    Sonos only plays it when the metadata names the account's service; it finds the account itself.
+    """
+    desc = "RINCON_AssociatedZPUDN"
+    if m := re.search(r"[?&]sid=(\d+)", uri):
+        number = int(m[1]) * 256 + 7
+        desc = f"SA_RINCON{number}_X_#Svc{number}-0-Token"
+        uri = re.sub(r"([?&]sn=)\d+", r"\g<1>0", uri)
+    item_id = re.sub(r"\.\w+$", "", unquote(uri.split("?")[0].split(":", 1)[-1]))
+    return uri, _metadata(item_id, title, desc, *_QUEUED["track"])
+
+
 def _yousee(service, item) -> dict | None:
     item_id, title, what = (_text(item.metadata.get(k)) for k in ("id", "title", "item_type"))
     track = _details(item, "track_metadata")

@@ -671,14 +671,17 @@ class SonosSelectorCard extends HTMLElement {
     const kind = kindOf(p);
     this._endStart();
     this._endPress();
-    this._err = null;
+    this._err = this._note = null;
     this._unmute(this._group());
     const s = (this._start = { slot, from: this._source, moved: false, answered: false });
     this._checkStart();
     this._render();
     try {
-      if (kind) await this._ws("play", { kind, button: slot, title: slot ? "" : p.title, preset_id: p.id, meta: p.meta || "", shuffle: p.shuffle !== false, repeat: p.repeat !== false });
-      else await this._hass.callService("media_player", "play_media", {
+      if (kind) {
+        const r = await this._ws("play", { kind, button: slot, title: slot ? "" : p.title, name: p.title || "", preset_id: p.id, meta: p.meta || "", shuffle: p.shuffle !== false, repeat: p.repeat !== false });
+        if (s === this._start) this._note = { unreachable: `The original of “${p.title}” can't be read right now, so you hear it as it was the last time.`, gone: `The original of “${p.title}” is gone. The button now uses a local list with the latest known contents.` }[r?.original] || null;
+        if (this._note) this._redraw();
+      } else await this._hass.callService("media_player", "play_media", {
         entity_id: this._player, media_content_id: p.id, media_content_type: p.type,
       });
     } catch (e) {
@@ -948,7 +951,8 @@ class SonosSelectorCard extends HTMLElement {
     const d = this._dialog, n = (d.n = (d.n || 0) + 1);
     d.size = this._state?.attributes.queue_size;
     let tracks = null, err = null;
-    try { tracks = await this._ws("queue"); } catch (e) { err = e.message || String(e); }
+    d.shuffle = this._state?.attributes.shuffle;
+    try { tracks = await this._ws("queue", { hidden: true }); } catch (e) { err = e.message || String(e); }
     if (this._dialog !== d || n !== d.n) return;
     if (this._drag || d.busyEdit) { d.again = true; return; } // not under the finger
     d.again = false;
@@ -962,47 +966,53 @@ class SonosSelectorCard extends HTMLElement {
     if (d?.view !== "queue" || !d.tracks || !a?.queue_size || d.busyEdit) return;
     if (d.at && d.at.was !== a.queue_position) d.at = null; // Home Assistant has noticed
     const t = d.tracks[this._curTrack()], other = !!a.media_title && t?.title !== a.media_title;
-    if (a.queue_size === d.size && !(other && d.seen !== a.media_title)) return;
+    if (a.queue_size === d.size && a.shuffle === d.shuffle && !(other && d.seen !== a.media_title)) return;
     d.seen = a.media_title;
     this._loadQueue();
   }
   async _jump(i) {
     const d = this._dialog, player = this._player;
+    if (d.tracks[i].hidden) return;
     d.want = i; d.error = null;
     this._render();
     try {
       this._unmute(this._group());
-      const at = await this._ws("jump", { index: i, uri: d.tracks[i].uri });
-      if (at !== i) await this._loadQueue(); // it had moved
-      d.want = at;
+      const place = d.tracks.slice(0, i).filter((t) => !t.hidden).length;
+      const at = await this._ws("jump", { index: place, uri: d.tracks[i].uri });
+      if (at !== place) await this._loadQueue(); // it had moved
+      d.want = this._rowOf(at);
       for (let k = 0; k < 50 && this._dialog === d && !(this._state?.state === "playing" && this._state.attributes.queue_position === at + 1); k++) await new Promise((ok) => setTimeout(ok, 200));
     } catch (e) { d.error = e.message || String(e); if (this._dialog === d) this._loadQueue(); }
     if (this._dialog !== d || player !== this._player) return;
     d.want = null;
     this._redraw();
   }
-  // The track that plays, from 0. Right after a change here, Home Assistant still gives the old place.
-  _curTrack() { const at = this._dialog.at, p = this._state?.attributes.queue_position || 0; return at && at.was === p ? at.now : p - 1; }
-  // Changes the queue: move (to a place), next, skip or delete. Shown at once, then as the speaker says it is.
+  // The line of a track, from its place in the queue. Hidden tracks are in the list, but not in the queue.
+  _rowOf(place) { let n = -1; return this._dialog.tracks.findIndex((t) => !t.hidden && ++n === place); }
+  // The line of the track that plays. Right after a change here, Home Assistant still gives the old place.
+  _curTrack() { const at = this._dialog.at, p = this._state?.attributes.queue_position || 0; return this._dialog.tracks ? this._rowOf(at && at.was === p ? at.now : p - 1) : -1; }
+  // Changes the queue: move (to a place), next, hide, unhide or delete. Shown at once, then as the speaker says it is.
   async _editQueue(action, i, to) {
     const d = this._dialog, cur = this._curTrack(), t = d.tracks?.[i];
     if (!t || d.busyEdit) return;
     d.menu = null; d.error = null;
     const list = d.tracks.slice(), playing = list[cur];
     list.splice(i, 1);
-    if (action !== "delete") list.splice(action === "move" ? to : cur - (i < cur) + (action === "next"), 0, t);
-    const place = (l) => { const now = l.indexOf(playing); d.at = now < 0 ? null : { was: this._state.attributes.queue_position, now }; };
+    if (action === "hide" || action === "unhide") list.splice(i, 0, { ...t, hidden: action === "hide" });
+    else if (action !== "delete") list.splice(action === "move" ? to : cur - (i < cur) + (action === "next"), 0, t);
+    const place = (l) => { const now = l.filter((x) => !x.hidden).indexOf(playing); d.at = now < 0 ? null : { was: this._state.attributes.queue_position, now }; };
     d.tracks = list;
     place(list);
-    d.size = list.length;
+    d.size = list.filter((x) => !x.hidden).length;
     d.busyEdit = true;
     this._render();
     let r = null;
-    try { r = await this._ws("edit", { action, index: i, uri: t.uri, ...(action === "move" ? { to } : {}) }); } catch (e) { d.error = e.message || String(e); }
+    try { r = await this._ws("edit", { action, index: i, uri: t.uri, hidden: true, ...(action === "move" ? { to } : {}) }); } catch (e) { d.error = e.message || String(e); }
     d.busyEdit = false;
     this._aheadKey = null; // another track may be the next one
     if (this._dialog !== d) return;
-    if (!r || r.tracks.length !== list.length || r.tracks.some((x, k) => x.uri !== list[k].uri)) await this._loadQueue();
+    if (r?.problem) d.error = r.problem;
+    if (!r || r.tracks.length !== list.length || r.tracks.some((x, k) => x.uri !== list[k].uri || !x.hidden !== !list[k].hidden)) await this._loadQueue();
     else this._redraw();
   }
   _openTrackMenu(i, el) {
@@ -1018,10 +1028,11 @@ class SonosSelectorCard extends HTMLElement {
     this.shadowRoot.querySelector(`[data-tm="${i}"]`)?.focus({ preventScroll: true });
   }
   _trackMenuHtml() {
-    const d = this._dialog, i = d.menu?.i, cur = this._curTrack();
+    const d = this._dialog, i = d.menu?.i;
     if (d.view !== "queue" || !d.menu || !d.tracks?.[i]) return "";
+    const cur = this._curTrack(), hid = d.tracks[i].hidden;
     const item = (act, text, off) => `<button class="${act === "delete" ? "red" : ""}" role="menuitem" data-act="${act}" ${off ? "disabled" : ""}>${text}</button>`;
-    return `<div class="tmb" id="tmb"></div><div class="tmn" role="menu" tabindex="-1" aria-label="${esc(d.tracks[i].title)}" style="${d.menu.css}">${item("play", "Play")}${item("next", "Play next", cur < 0 || i === cur || i === cur + 1)}${item("skip", "Skip", cur < 0 || i < cur)}${item("delete", "Delete")}</div>`;
+    return `<div class="tmb" id="tmb"></div><div class="tmn" role="menu" tabindex="-1" aria-label="${esc(d.tracks[i].title)}" style="${d.menu.css}">${item("play", "Play", hid)}${item("next", "Play next", hid || cur < 0 || i === cur || i === cur + 1)}${hid ? item("unhide", "Unhide track") : item("hide", "Hide track", d.tracks.filter((t) => !t.hidden).length < 2)}${item("delete", "Delete")}</div>`;
   }
   // Drag a track to another place; the others make room. By its number at once, with a mouse
   // anywhere, and with a finger elsewhere after holding it, as the list must be able to scroll.
@@ -1031,7 +1042,6 @@ class SonosSelectorCard extends HTMLElement {
     r.querySelectorAll("[data-act]").forEach((el) => (el.onclick = () => {
       const act = el.dataset.act, i = d.menu.i;
       if (act === "play") { d.menu = null; this._jump(i); }
-      else if (act === "skip" && i === this._curTrack()) { this._closeTrackMenu(); this._hass.callService("media_player", "media_next_track", { entity_id: this._player }); }
       else this._editQueue(act, i);
     }));
     const tmb = r.getElementById("tmb");
@@ -1108,11 +1118,12 @@ class SonosSelectorCard extends HTMLElement {
     };
   }
   _queueHtml() {
-    const d = this._dialog, cur = this._curTrack();
+    const d = this._dialog, cur = d.tracks ? this._curTrack() : -1;
+    let no = 0;
     return `${d.error ? `<div class="msg err">${esc(d.error)}</div>` : ""}${!d.tracks ? (d.error ? "" : `<div class="sec"><div class="bar"></div></div>`)
       : !d.tracks.length ? `<div class="msg">The queue is empty.</div>`
-      : `<div class="trl">${d.tracks.map((t, i) => `<div class="trw"><button class="tr ${i === cur ? "cur" : ""}" data-tr="${i}" ${d.want === null ? "" : "disabled"} ${i === cur ? 'aria-current="true"' : ""}>
-        <span class="no">${i + 1}</span><span class="th">${icon(ICONS.music, 20)}${this._thumbs?.[t.uri] ? `<img src="${esc(this._thumbs[t.uri])}" alt="">` : ""}</span>
+      : `<div class="trl">${d.tracks.map((t, i) => `<div class="trw"><button class="tr ${i === cur ? "cur" : ""} ${t.hidden ? "hid" : ""}" data-tr="${i}" ${d.want === null ? "" : "disabled"} ${i === cur ? 'aria-current="true"' : ""} ${t.hidden ? 'aria-disabled="true"' : ""}>
+        <span class="no">${t.hidden ? `<i role="img" aria-label="Hidden"></i>` : ++no}</span><span class="th">${icon(ICONS.music, 20)}${this._thumbs?.[t.uri] ? `<img src="${esc(this._thumbs[t.uri])}" alt="">` : ""}</span>
         <span class="tn"><b>${esc(t.title || "Unknown track")}</b><small>${esc(t.artist)}</small></span>
         ${d.want === i ? `<i class="sm"></i>` : i === cur ? `<div class="on">${this._state.state === "playing" ? BARS : icon(ICONS.pause, 18)}</div>` : ""}</button><button class="ib" data-tm="${i}" aria-haspopup="menu" aria-label="More for ${esc(t.title || "this track")}" ${d.want === null ? "" : "disabled"}>${icon(ICONS.dots, 22)}</button></div>`).join("")}</div>`}`;
   }
@@ -1384,12 +1395,29 @@ class SonosSelectorCard extends HTMLElement {
     f.loading = false;
     if (this._dialog === d && d.form === f) this._render();
   }
+  // Whether the button follows the original playlist, and the changes made to it.
+  _listWs(f, action) { return this._ws("list", { action, preset_id: f.source.ref, kind: f.source.kind, meta: f.source.meta, name: f.name.trim() }); }
+  async _undoChanges() {
+    const d = this._dialog, f = d.form;
+    f.busyUndo = true; f.error = null;
+    this._render();
+    try { f.list = await this._listWs(f, "undo"); f.undone = true; } catch (e) { f.error = "Couldn't undo: " + (e.message || e); }
+    f.busyUndo = f.askUndo = false;
+    if (this._dialog === d && d.form === f) this._render();
+  }
   async _openEdit() {
     const d = this._dialog, p = this._p(d.slot), kind = kindOf(p);
     const f = (d.form = { edit: true, from: "menu", kind, id: p.id, name: p.title, img: p.img, orig: p.orig || p.img, sub: p.sub,
       shuffle: p.shuffle !== false, repeat: p.repeat !== false, gfx: p.gfx !== false, showname: p.showname !== false,
       source: { kind, ref: p.id, meta: p.meta || "" } });
     d.view = "form";
+    if (isList(kind, p.id)) {
+      f.own = !!p.own;
+      this._listWs(f, "get").then((x) => { // without that part until it is known
+        f.list = x; f.live = x.live && !f.own;
+        if (this._dialog === d && d.form === f && !f.saving) this._render();
+      }, () => {});
+    }
     // Buttons from older versions don't say what they hold; look it up so they get shuffle, repeat and pictures.
     const link = spotifyLink(p.id);
     const old = kind ? null : /^FV:/.test(p.id) ? ["favorite", p.id] : /^SQ:/.test(p.id) || p.type === "playlist" ? ["saved", p.id] : link ? ["link", link] : null;
@@ -1411,6 +1439,14 @@ class SonosSelectorCard extends HTMLElement {
     const d = this._dialog, f = d.form, entity = this._config.entity;
     if (f.saving || f.loading || f.picking || !f.name.trim()) return;
     const title = f.name.trim(), orig = f.orig && f.orig !== f.img ? f.orig : null, play = isList(f.kind, f.id || f.data?.uri) ? { shuffle: f.shuffle, repeat: f.repeat } : {};
+    if (f.edit && f.list && !f.own && f.live !== f.list.live) {
+      f.saving = true; f.error = null;
+      this._render();
+      try { f.list = await this._listWs(f, f.live ? "live" : "local"); } catch (e) { f.error = (f.live ? "The original can't be read: " : "Couldn't make a local list: ") + (e.message || e); }
+      f.saving = false;
+      if (this._dialog !== d) return;
+      if (f.error) { this._render(); return; }
+    }
     if (f.edit) { await this._choose(d, { ...this._p(d.slot), ...f.upgrade, title, img: f.img, orig, gfx: f.gfx, showname: f.showname, ...play }); return; }
     if (f.pick || f.kind !== "playlist") {
       const x = f.data, cls = x.cls || { radio: "radio", track: "track", input: "radio" }[f.kind] || (/album/i.test(x.sub) ? "album" : "playlist");
@@ -1815,6 +1851,10 @@ class SonosSelectorCard extends HTMLElement {
           background: var(--secondary-background-color); color: var(--secondary-text-color); }
         .tr .th img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
         .tr .no { flex: none; width: 30px; display: flex; justify-content: center; font-size: .85em; font-variant-numeric: tabular-nums; color: var(--secondary-text-color); }
+        .tr .no i { width: 14px; height: 14px; border-radius: 3px; background: var(--disabled-text-color, #9e9e9e); }
+        .tr.hid { color: var(--disabled-text-color, #9e9e9e); cursor: default; }
+        .tr.hid small { color: inherit; }
+        .tr.hid .th { opacity: .4; filter: grayscale(1); }
         .tr .tn { flex: 1; min-width: 0; }
         .tr b, .tr small { display: block; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .tr small { color: var(--secondary-text-color); }
@@ -1865,6 +1905,7 @@ class SonosSelectorCard extends HTMLElement {
         .gl .tog span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .gl .vol { margin-left: 0; }
         .gl.no .vol { opacity: .35; }
+        .undo { margin-top: 12px; }
         .lks { display: flex; justify-content: space-between; margin: 0 -12px; }
         .who small { font-size: .85em; font-weight: 400; color: var(--secondary-text-color); }
         .room .sm { flex: none; width: 18px; height: 18px; margin: 0 3px; }
@@ -2003,7 +2044,7 @@ class SonosSelectorCard extends HTMLElement {
           <div class="vol ${at.is_volume_muted ? "mut" : ""}" ${at.is_volume_muted ? 'title="Muted"' : ""}>${this._mainVolHtml()}</div>${vols ? `<button class="ib" id="vols" aria-haspopup="true" aria-expanded="${this._menu === "vol"}" title="Speaker volumes" aria-label="Speaker volumes">${icon(ICONS.down, 24)}</button>` : ""}
         </div>`}</div>${this._menu ? `<div class="mb" id="mb"></div>` : ""}${volumes}
         <div class="grid ${moving ? "moving" : ""} ${playing ? "play" : ""}" ${this._menu ? "inert" : ""}>${btns}</div>
-        ${this._err ? `<div class="msg err">${esc(this._err)}</div>` : ""}${menu}
+        ${this._err ? `<div class="msg err">${esc(this._err)}</div>` : ""}${this._note ? `<div class="msg" role="status">${esc(this._note)}</div>` : ""}${menu}
       </ha-card>
       ${this._dialog ? this._dialogHtml() : ""}`;
     // The same pictures are put back, so they don't blink.
@@ -2118,6 +2159,12 @@ class SonosSelectorCard extends HTMLElement {
       ${sub ? `<div class="hint center">${esc(sub)}</div>` : ""}
       <label class="fld"><span class="hint">Name</span><input type="text" id="lbl" value="${esc(f.name)}" autocomplete="off"></label>
       <div>${tog("showname", "Show name on button")}${isList(f.kind, f.id || f.data?.uri) ? tog("shuffle", "Shuffle") + tog("repeat", "Repeat") : ""}${tog("gfx", "Show picture on button")}</div>
+      ${f.list ? `<div><label class="tog">Use live playlist<input type="checkbox" role="switch" id="live" aria-describedby="livetxt" ${f.live ? "checked" : ""} ${f.own || f.saving ? "disabled" : ""}></label>
+        <div class="hint" id="livetxt">${f.own ? "This is a local list, so there is no original to follow. You can still reorder, hide and delete tracks."
+          : "A live playlist adopts changes from its originator. You can still reorder, hide and delete tracks; your changes are kept locally. If the originator deletes the playlist, it automatically switches to a local list with the latest known contents."}</div>
+        ${f.askUndo ? `<div class="undo">This brings back the tracks you deleted or hid, and the original order.</div><div class="lks"><button class="lk red" id="undo2" ${f.busyUndo ? "disabled" : ""}>Undo my changes</button><button class="lk" id="undo0" ${f.busyUndo ? "disabled" : ""}>Keep them</button></div>`
+          : f.undone ? `<div class="undo" role="status">Your changes are undone. You hear it the next time you start the playlist.</div>`
+          : f.list.changed ? `<div class="lks"><button class="lk" id="undo" ${f.saving ? "disabled" : ""}>Undo my changes</button></div>` : ""}</div>` : ""}
       </div>`;
   }
   // Below the scrolling part, so Save is always in view.
@@ -2186,7 +2233,7 @@ class SonosSelectorCard extends HTMLElement {
         <div class="cap"><b>${esc(t.title)}</b><div>${esc(t.artist)}</div>${t.radio && t.from ? `<div>${esc(t.from)}${t.text ? `\n${esc(t.text)}` : ""}</div>` : ""}</div></div>`;
     }
     const d = this._dialog, p = this._p(d.slot), f = d.form;
-    const title = d.view === "group" ? (!d.make.old ? "New group" : this._canEdit ? "Edit group" : this._label(d.make.old)) : d.view === "queue" ? `${this._track().from || "Queue"}${d.tracks ? ` (${d.tracks.length})` : ""}` : d.view === "browse" ? d.stack[d.stack.length - 1]?.title || "More sources"
+    const title = d.view === "group" ? (!d.make.old ? "New group" : this._canEdit ? "Edit group" : this._label(d.make.old)) : d.view === "queue" ? `${this._track().from || "Queue"}${d.tracks ? ` (${d.tracks.filter((t) => !t.hidden).length})` : ""}` : d.view === "browse" ? d.stack[d.stack.length - 1]?.title || "More sources"
       : d.view === "library" ? "Select from Library" : d.view === "search" ? "Search" : d.view === "services" ? "Music services" : d.view === "slot" || (d.view === "form" && ["search", "slot"].includes(f.from)) ? "Put on a button"
       : d.view === "form" ? (f.edit ? "Edit Options" : f.pick ? "Select from Library" : { playlist: "Capture Playlist", track: "Capture Track", radio: "Capture Radio", input: "Capture Input" }[f.kind])
       : p ? p.title : "Empty button";
@@ -2404,7 +2451,10 @@ class SonosSelectorCard extends HTMLElement {
     // capture / edit form
     on("lbl", (e) => { d.form.name = e.target.value; this._updatePreview(); r.getElementById("save").disabled = !d.form.name.trim() || !!d.form.saving || !!d.form.picking; }, "oninput");
     on("lbl", (e) => { if (e.key === "Enter") this._saveForm(); }, "onkeydown");
-    ["shuffle", "repeat"].forEach((id) => on(id, (e) => (d.form[id] = e.target.checked), "onchange"));
+    click("undo", () => { d.form.askUndo = true; this._render(); });
+    click("undo0", () => { d.form.askUndo = false; this._render(); });
+    click("undo2", () => this._undoChanges());
+    ["shuffle", "repeat", "live"].forEach((id) => on(id, (e) => (d.form[id] = e.target.checked), "onchange"));
     // A button needs a name or a picture, so switching one off switches the other on.
     [["showname", "gfx"], ["gfx", "showname"]].forEach(([id, other]) => on(id, (e) => {
       d.form[id] = e.target.checked;
