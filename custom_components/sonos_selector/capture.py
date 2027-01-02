@@ -30,6 +30,8 @@ except ImportError:  # imported as a flat module when testing without HA
 
 SIZE = 300
 AGAIN_AFTER = 2  # seconds before a playlist that can't be read is tried once more
+SETTLE = 5  # seconds for the speakers to tell each other what changed; takes about 0.8 s
+TRIES = 3  # before a track counts as gone
 NOTHING = "Sonos couldn't load any tracks from it."
 
 _locks: dict[str, threading.Lock] = defaultdict(threading.Lock)  # per speaker, to change its queue
@@ -568,53 +570,96 @@ def _is_playing(c) -> bool:
     return c.get_current_transport_info()["current_transport_state"] == "PLAYING"
 
 
-def _idle(c):
-    """A speaker that isn't playing, as those are much faster. Sonos playlists belong to all of them."""
+def _others(c) -> list:
+    """All speakers that can do something for all, like making a Sonos playlist. Those that don't play are faster."""
+    idle, busy = [], []
     for group in c.all_groups:
         try:
-            if group.coordinator.is_visible and not _is_playing(group.coordinator):
-                return group.coordinator
+            if group.coordinator.is_visible:
+                (busy if _is_playing(group.coordinator) else idle).append(group.coordinator)
         except Exception:  # noqa: BLE001 - it is off
             continue
-    return c
+    return idle + busy or [c]
 
 
-def rebuild(ip: str, tracks: list[dict], name: str, report=_silent, stop=lambda: False) -> str:
+def rebuild(ip: str, tracks: list[dict], name: str, report=_silent, stop=lambda: False) -> dict:
     """Make a Sonos playlist of our own from these tracks. Sonos takes about 0.8 s for each.
 
-    Report gets the number of tracks done. Returns the title.
+    It may take long but must be complete, so a track is tried again, and another speaker goes on
+    when this one is gone. Report gets the number of tracks done. Returns the title ("copy"), and
+    the names of the tracks that the music service doesn't have any more ("missed").
     """
     from soco.exceptions import SoCoException
 
-    c = _idle(_coordinator(ip))
-    made = c.create_sonos_playlist(_new_title(c, name))
-    update, added = 0, 0
+    speakers = _others(_coordinator(ip))
+    made = speakers[0].create_sonos_playlist(_new_title(speakers[0], name))
+    update, added, missed = 0, 0, []
+
+    def check() -> None:
+        if stop():
+            raise InterruptedError("Home Assistant is stopping.")
+
+    def resume() -> bool:
+        """Find a speaker that answers, and whether the track got in after all."""
+        nonlocal update
+        for _ in range(TRIES * 10):
+            for speaker in speakers:
+                check()
+                try:
+                    page = speaker.music_library.browse(made, max_items=1)
+                except (requests.RequestException, OSError):
+                    continue
+                if page.total_matches < added:  # it hasn't heard of the last ones yet
+                    continue
+                speakers.remove(speaker)
+                speakers.insert(0, speaker)
+                update = page.update_id
+                return page.total_matches > added
+            time.sleep(AGAIN_AFTER)
+        raise ConnectionError("No speaker answers.")
+
     try:
         for n, track in enumerate(tracks, 1):
-            if stop():
-                raise InterruptedError("Home Assistant is stopping.")
             uri, meta = _again(track)
-            try:
-                update = c.avTransport.AddURIToSavedQueue(
-                    [
-                        ("InstanceID", 0),
-                        ("UpdateID", update),
-                        ("ObjectID", made.item_id),
-                        ("EnqueuedURI", uri),
-                        ("EnqueuedURIMetaData", meta),
-                        ("AddAtIndex", 4294967295),
-                    ]
-                )["NewUpdateID"]
-                added += 1
-            except SoCoException:  # the music service doesn't have it any more
-                pass
+            refused = 0
+            while True:
+                check()
+                try:
+                    update = speakers[0].avTransport.AddURIToSavedQueue(
+                        [
+                            ("InstanceID", 0),
+                            ("UpdateID", update),
+                            ("ObjectID", made.item_id),
+                            ("EnqueuedURI", uri),
+                            ("EnqueuedURIMetaData", meta),
+                            ("AddAtIndex", 4294967295),
+                        ]
+                    )["NewUpdateID"]
+                    added += 1
+                    break
+                except SoCoException:
+                    refused += 1
+                    time.sleep(AGAIN_AFTER)
+                except (requests.RequestException, OSError):
+                    time.sleep(SETTLE)
+                if resume():
+                    added += 1
+                    break
+                if refused == TRIES:
+                    missed.append(track["title"] or "Unknown track")
+                    break
             report(n)
         if not added:
             raise ValueError(NOTHING)
     except Exception:
-        c.remove_sonos_playlist(made)
+        for speaker in speakers:
+            try:
+                speaker.remove_sonos_playlist(made)
+                break
+            except Exception:  # noqa: BLE001 - another one may still answer
+                continue
         raise
-    return made.title
+    return {"copy": made.title, "missed": missed}
 
 
 def adopt(ip: str, name: str) -> dict:

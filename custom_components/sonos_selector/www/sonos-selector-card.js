@@ -675,6 +675,7 @@ class SonosSelectorCard extends HTMLElement {
     });
   }
   // Plays what is on a button. It counts as starting until Home Assistant says the new music plays.
+  // Until then nothing else can be started: the speaker would need many seconds for that.
   async _play(p, slot, sure = false) {
     if (slot && this._jobs?.[p.list || p.id]) { this._showCopying(p, slot); return; }
     const lose = this._unsavedList || this._active?.left;
@@ -765,9 +766,12 @@ class SonosSelectorCard extends HTMLElement {
   }
   async _copied(d) {
     let live = true;
-    try { live = (await this._ws("list", { preset_id: d.p.id, list: d.p.list || "", kind: d.p.kind, meta: d.p.meta || "" })).live; } catch (_) {}
+    try { ({ live, missed: d.missed } = await this._ws("list", { preset_id: d.p.id, list: d.p.list || "", kind: d.p.kind, meta: d.p.meta || "" })); } catch (_) {}
     d.done = live ? "failed" : "ok";
     if (this._dialog === d) this._render();
+  }
+  _missedHtml(list) {
+    return !list?.length ? "" : `<div class="hint" role="status">${list.length === 1 ? "One track couldn't be found any more" : `${list.length} tracks couldn't be found any more`}: ${esc(list.slice(0, 5).join(", "))}${list.length > 5 ? ` and ${list.length - 5} more` : ""}.</div>`;
   }
   _copyingHtml() {
     const d = this._dialog, j = d.job, pct = d.done ? 100 : j ? Math.round((100 * j.done) / j.total) : 0, name = `<b>${esc(d.p.title)}</b>`;
@@ -776,7 +780,7 @@ class SonosSelectorCard extends HTMLElement {
     return `<div class="sec"><div>${d.done ? `${name} now uses a local list with the last known contents. If the original comes back, you can turn on “Use live playlist” again in Edit Options.`
       : `The original of ${name} can't be found. A local copy of the last known contents is being made. You can close this; the button works again when it is done.`}</div>
       <div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>
-      <div class="hint">${d.done ? "Done" : j ? `${j.done} of ${j.total} tracks, ${left}` : "Starting…"}</div>
+      <div class="hint">${d.done ? "Done" : j ? `${j.done} of ${j.total} tracks, ${left}` : "Starting…"}</div>${this._missedHtml(d.missed)}
       <div class="btns">${d.done ? `<button class="b pri" id="cplay">Play</button>` : ""}<button class="b" id="cclose">Close</button></div></div>`;
   }
   get _source() { const a = this._state?.attributes; return [a?.media_content_id, a?.media_channel].join("|"); }
@@ -1019,6 +1023,7 @@ class SonosSelectorCard extends HTMLElement {
   // Tapped: play it, or put it on the button this search is for.
   _takeFound(it) {
     if (this._dialog.slot) { this._saveFound(it, "search"); return; }
+    if (this._start) return;
     this._dialog = null;
     this._play({ ...it, shuffle: false, repeat: false }, ""); // in its own order and once, as in the Sonos app
   }
@@ -1065,7 +1070,7 @@ class SonosSelectorCard extends HTMLElement {
   }
   async _jump(i) {
     const d = this._dialog, player = this._player;
-    if (d.tracks[i].hidden) return;
+    if (d.tracks[i].hidden || this._start) return;
     d.want = i; d.error = null;
     this._render();
     try {
@@ -1087,7 +1092,7 @@ class SonosSelectorCard extends HTMLElement {
   // Changes the queue: move (to a place), next, hide, unhide or delete. Shown at once, then as the speaker says it is.
   async _editQueue(action, i, to) {
     const d = this._dialog, cur = this._curTrack(), t = d.tracks?.[i];
-    if (!t || d.busyEdit) return;
+    if (!t || d.busyEdit || this._start) return;
     d.menu = null; d.error = d.hint = null;
     const list = d.tracks.slice(), playing = list[cur];
     list.splice(i, 1);
@@ -2045,6 +2050,7 @@ class SonosSelectorCard extends HTMLElement {
         .np .sk { height: 32px; margin-top: auto; display: flex; align-items: center; }
         .np .ln { height: 40px; margin-bottom: -6px; display: flex; align-items: center; justify-content: center; }
         .cnt.red { color: var(--error-color, #db4437); }
+        .frozen .slot { cursor: default; }
         .slot.copying > * { opacity: .35; filter: grayscale(1); }
         .np .cnt { min-width: 48px; gap: 5px; padding: 0 4px; height: 40px; font-size: .95em; font-variant-numeric: tabular-nums; }
         .ctl { display: flex; align-items: center; gap: 6px; margin: 8px 0 14px; padding: 0 4px; }
@@ -2149,15 +2155,15 @@ class SonosSelectorCard extends HTMLElement {
           <button class="art" id="big" ${cover || own ? "" : "disabled"} title="Show large" aria-label="Show the picture large">${icon(radio ? ICONS.radio : ICONS.music, 44)}${cover || own ? `<img id="art" src="${esc(cover || own)}" alt="" decoding="sync">` : ""}</button>
           <div class="tt ${radio && !skip ? "about" : ""}">${live ? `<div class="l1">${esc(title)}</div><div class="l2">${esc(artist)}</div>` : ""}
           <div class="sk">${live ? this._seekHtml() : ""}</div>
-          <div class="ln">${skip ? `<button class="ib" id="pv" title="Previous track" aria-label="Previous track">${icon(ICONS.prev, 26)}</button>
+          <div class="ln">${skip ? `<button class="ib" id="pv" ${start ? "disabled" : ""} title="Previous track" aria-label="Previous track">${icon(ICONS.prev, 26)}</button>
               ${inQueue ? `<button class="cnt ${this._unsavedList ? "red" : ""}" id="queue" title="Show all tracks${this._unsavedList ? " (not saved on a button)" : ""}" aria-label="Track ${at.queue_position} of ${at.queue_size}, show all${this._unsavedList ? ". Not saved on a button" : ""}">${at.queue_position}/${at.queue_size}${icon(ICONS.list, 18)}</button>` : ""}
-              <button class="ib" id="nx" title="Next track" aria-label="Next track">${icon(ICONS.next, 26)}</button>` : ""}</div></div>
+              <button class="ib" id="nx" ${start ? "disabled" : ""} title="Next track" aria-label="Next track">${icon(ICONS.next, 26)}</button>` : ""}</div></div>
         </div>
         <div class="ctl">
           <button class="pp ${playing && !start ? "on" : ""}" id="pp" ${start || pressed || this._moving ? "disabled" : ""} title="${doing}" aria-label="${doing}">${(pressed ? pressed.to === "playing" : playing && !start) ? icon(ICONS.play, 48) : icon(ICONS.pause, 48)}${playing && !start && !pressed && !this._moving ? BARS : ""}</button>
           <div class="vol ${at.is_volume_muted ? "mut" : ""}" ${at.is_volume_muted ? 'title="Muted"' : ""}>${this._mainVolHtml()}</div>${vols ? `<button class="ib" id="vols" aria-haspopup="true" aria-expanded="${this._menu === "vol"}" title="Speaker volumes" aria-label="Speaker volumes">${icon(ICONS.down, 24)}</button>` : ""}
         </div>`}</div>${this._menu ? `<div class="mb" id="mb"></div>` : ""}${volumes}
-        <div class="grid ${moving ? "moving" : ""} ${playing ? "play" : ""}" ${this._menu ? "inert" : ""}>${btns}</div>
+        <div class="grid ${start ? "frozen" : ""} ${moving ? "moving" : ""} ${playing ? "play" : ""}" ${this._menu ? "inert" : ""}>${btns}</div>
         ${this._err ? `<div class="msg err">${esc(this._err)}</div>` : ""}${this._note ? `<div class="msg" role="status">${esc(this._note)}</div>` : ""}${menu}
       </ha-card>
       ${this._dialog ? this._dialogHtml() : ""}`;
@@ -2275,7 +2281,7 @@ class SonosSelectorCard extends HTMLElement {
       <div>${tog("showname", "Show name on button")}${isList(f.kind, f.id || f.data?.uri) ? tog("shuffle", "Shuffle") + tog("repeat", "Repeat") : ""}${tog("gfx", "Show picture on button")}</div>
       ${f.list ? `<div><label class="tog">Use live playlist<input type="checkbox" role="switch" id="live" aria-describedby="livetxt" ${f.live ? "checked" : ""} ${f.own || f.saving ? "disabled" : ""}></label>
         <div class="hint" id="livetxt">${f.own ? "This is a local list, so there is no original to follow. You can still reorder, hide and delete tracks."
-          : "A live playlist adopts changes from its originator. You can still reorder, hide and delete tracks; your changes are kept locally. If the originator deletes the playlist, it automatically switches to a local list with the latest known contents."}</div>
+          : "A live playlist adopts changes from its originator. You can still reorder, hide and delete tracks; your changes are kept locally. If the originator deletes the playlist, it automatically switches to a local list with the latest known contents."}</div>${f.live ? "" : this._missedHtml(f.list.missed)}
         ${f.askUndo ? `<div class="undo">This brings back the tracks you deleted or hid, and the original order.</div><div class="lks"><button class="lk red" id="undo2" ${f.busyUndo ? "disabled" : ""}>Undo my changes</button><button class="lk" id="undo0" ${f.busyUndo ? "disabled" : ""}>Keep them</button></div>`
           : f.undone ? `<div class="undo" role="status">Your changes are undone. You hear it the next time you start the playlist.</div>`
           : f.list.changed ? `<div class="lks"><button class="lk" id="undo" ${f.saving ? "disabled" : ""}>Undo my changes</button></div>` : ""}</div>` : ""}
@@ -2440,7 +2446,7 @@ class SonosSelectorCard extends HTMLElement {
         timer = setTimeout(() => { down = false; this._pressing = false; this._openDialog(i); }, LONG_MS);
       };
       const end = () => { clearTimeout(timer); down = this._pressing = false; };
-      const tap = () => { const p = this._p(i); p ? this._play(p, i) : this._openDialog(i); };
+      const tap = () => { const p = this._p(i); if (p && this._start) return; p ? this._play(p, i) : this._openDialog(i); };
       el.addEventListener("pointerdown", start);
       el.addEventListener("pointerup", () => { const tapped = down; end(); if (tapped) tap(); });
       el.addEventListener("keydown", (e) => { // Enter/Space plays, Shift+Enter or the menu key configures

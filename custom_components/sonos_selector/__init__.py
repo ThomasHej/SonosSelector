@@ -284,8 +284,8 @@ def async_rebuild(
     async def run() -> None:
         try:
             args = (_speaker_ip(hass, entity_id), tracks, name, report, lambda: hass.is_stopping)
-            copy = await hass.async_add_executor_job(capture.rebuild, *args)
-            unused = setups.remember(user_id, key, live=False, copy=copy)
+            made = await hass.async_add_executor_job(capture.rebuild, *args)
+            unused = setups.remember(user_id, key, live=False, **made)
             async_remove_playlists(hass, entity_id, unused)
         except Exception as err:  # noqa: BLE001 - it starts again when the button is tapped
             _LOGGER.warning("Could not make a local copy of %s: %r", name, err)
@@ -460,19 +460,19 @@ async def ws_list(hass: HomeAssistant, connection, msg) -> None:
     elif action == "live" and not memo["live"]:
         if await _run(hass, connection, msg, capture.readable, msg["kind"], preset, msg["meta"]) is None:
             return
-        what = {"live": True, "copy": None}
+        what = {"live": True, "copy": None, "missed": []}
     elif action == "local" and memo["live"]:
         args = (msg["kind"], preset, msg["meta"], msg["name"])
         if (made := await _run(hass, connection, msg, capture.freeze, *args)) is None:
             return
-        what = {"live": False, **made}
+        what = {"live": False, "missed": [], **made}
         if not setups.memo(user.id, key) and (order := setups.old_order(preset)):
             what |= lists.from_order([capture.track_key(t["uri"]) for t in made["last"]], order)
     if what:
         async_remove_playlists(hass, msg["entity_id"], setups.remember(user.id, key, **what))
         memo = setups.memo(user.id, key)
     changed = any(memo[k] for k in lists.empty()) or not setups.memo(user.id, key) and bool(setups.old_order(preset))
-    connection.send_result(msg["id"], {"live": memo["live"], "changed": changed})
+    connection.send_result(msg["id"], {"live": memo["live"], "changed": changed, "missed": memo.get("missed", [])})
 
 
 @websocket_api.websocket_command(
