@@ -1517,9 +1517,9 @@ class SonosSelectorCard extends HTMLElement {
       ${moving ? "" : `<button class="ib" id="search" title="Search music" aria-label="Search music">${icon(ICONS.search, 24)}</button>`}
       ${many && !moving ? `<button class="room" id="room" aria-haspopup="true" aria-expanded="${!!this._menu}" title="Choose speaker"><span>${esc(this._label(this._moving?.list || group))}</span>${this._moving ? `<div class="sm"></div>` : icon(ICONS.down, 24)}</button>` : ""}</div>`;
     const led = ({ list }) => list.length === 1 && !this._isNow(list); // in a group: last in the list
-    const menu = many && !moving ? `${this._menu ? `<div class="mb" id="mb"></div>` : ""}<div class="sps" ${this._menu ? "" : "hidden"}>${[...this._choices].sort((a, b) => led(a) - led(b)).map(({ list }) => {
+    const menu = many && !moving ? `${this._menu ? `<div class="mb" id="mb"></div>` : ""}<div class="sps" ${this._menu ? "" : "hidden"}><div class="mh"><button class="ib" id="mback" title="Back" aria-label="Back">${icon(ICONS.back, 24)}</button><span>Select new source</span></div>${[...this._choices].sort((a, b) => led(a) - led(b)).map(({ list }) => {
       return this._rowHtml(list, "sp", list.includes(me) && this._isNow(list));
-    }).join("")}<div class="btns mf"><button class="b pri" id="group">Groups</button><button class="b red" id="pauseall" ${this._moving || !this._sources.some((e) => !this._turning(e)) ? "disabled" : ""}>Pause All</button></div></div>` : "";
+    }).join("")}<div class="mf"><button class="lk" id="group">Edit Groups</button><button class="lk red" id="pauseall" ${this._moving || !this._sources.some((e) => !this._turning(e)) ? "disabled" : ""}>Pause All</button></div></div>` : "";
     const skip = live && (inQueue || at.media_duration);
 
     // Rebuilding the DOM loses focus and scroll position; put them back afterwards.
@@ -1620,8 +1620,12 @@ class SonosSelectorCard extends HTMLElement {
         .tg:disabled .eq i { animation: none; }
         .tg .on { width: 20px; }
         .tg:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
-        .btns.mf { margin: 6px 0 0; padding: 10px 6px 6px; border-top: 1px solid var(--divider-color); }
-        .btns.mf .b { flex: 1 1 0; }
+        .mh { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid var(--divider-color); font-weight: 500; }
+        .mf { display: flex; justify-content: space-between; margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--divider-color); }
+        .lk { min-height: 44px; padding: 0 12px; border: none; border-radius: 10px; background: none; color: var(--primary-color); font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+        .lk.red { color: var(--error-color, #db4437); }
+        .lk:disabled { color: var(--disabled-text-color, #9e9e9e); cursor: default; }
+        .lk:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
         .btns.four { flex-wrap: nowrap; }
         .btns.four .b { flex: 1 1 0; min-width: 0; padding: 12px 4px; }
         .sp:disabled { opacity: .4; cursor: default; }
@@ -2127,6 +2131,7 @@ class SonosSelectorCard extends HTMLElement {
     click("search", () => this._openSearch());
     click("leave", () => this.page.back());
     click("room", () => { this._menu = !this._menu; this._render(); });
+    click("mback", () => { this._menu = false; this._render(); r.getElementById("room")?.focus({ preventScroll: true }); });
     click("mb", () => { this._menu = false; this._render(); });
     r.querySelector("ha-card").onkeydown = (e) => { if (e.key === "Escape" && this._menu) { this._menu = false; this._render(); } };
     r.querySelectorAll(".tr img").forEach((im) => (im.onerror = () => im.remove()));
