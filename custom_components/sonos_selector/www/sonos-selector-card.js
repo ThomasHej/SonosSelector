@@ -216,6 +216,8 @@ class SonosSelectorCard extends HTMLElement {
     this._onBack = this._onBack || (() => this._backFromLogin());
     document.addEventListener("visibilitychange", this._onBack);
     window.addEventListener("focus", this._onBack);
+    this._onKey = this._onKey || ((e) => this._keepIn(e));
+    window.addEventListener("keydown", this._onKey, true);
     window.addEventListener("sonos-selector-player", this._onPlayer);
     // The queue can be changed in the Sonos app without the track changing.
     this._watch();
@@ -224,7 +226,7 @@ class SonosSelectorCard extends HTMLElement {
     this._clock = setInterval(() => { if (this._hass && !document.hidden) { this._tick(); this._readAhead(); this._checkAbout(); } }, 1000);
     let tick = 0; // less often while nothing plays
     this._timer = setInterval(() => { this._watch(); if (this._hass && !document.hidden && (this._state?.state === "playing" || ++tick % 6 === 0)) this._refreshActive(); }, 10000); } // pick up changes made on other devices
-  disconnectedCallback() { this._unwatch(); this._drag = this._pressing = false; clearInterval(this._timer); clearInterval(this._clock); clearTimeout(this._aheadT); this._aheadKey = null; this._endStart(); this._endPress(); this._closePage(false); window.removeEventListener("sonos-selector-saved", this._onSaved); document.removeEventListener("visibilitychange", this._onBack); window.removeEventListener("focus", this._onBack); window.removeEventListener("sonos-selector-player", this._onPlayer); }
+  disconnectedCallback() { this._unwatch(); this._drag = this._pressing = false; clearInterval(this._timer); clearInterval(this._clock); clearTimeout(this._aheadT); this._aheadKey = null; this._endStart(); this._endPress(); this._closePage(false); window.removeEventListener("sonos-selector-saved", this._onSaved); document.removeEventListener("visibilitychange", this._onBack); window.removeEventListener("focus", this._onBack); window.removeEventListener("keydown", this._onKey, true); window.removeEventListener("sonos-selector-player", this._onPlayer); }
   getCardSize() { return this._config?.button ? 2 : 5; }
   getGridOptions() { return this._config?.button ? { columns: 3, rows: 2, min_columns: 2, min_rows: 1 } : {}; }
 
@@ -759,14 +761,23 @@ class SonosSelectorCard extends HTMLElement {
     try { d.now = await this._ws("now"); } catch (e) { d.now = { kind: "none", error: e.message || String(e) }; }
     if (this._dialog === d && d.view === "menu") this._render();
   }
-  // Tab goes round in the window.
+  // What is open on top of the card: a window or one of the lists.
+  get _onTop() { return this.shadowRoot.querySelector(this._dialog ? "#ov" : this._menu === "vol" ? ".vp" : this._menu ? ".sps:not([hidden])" : "nothing"); }
+  // Tab goes round in it, also when the keyboard was somewhere else on the page.
   _keepIn(e) {
-    const all = [...this.shadowRoot.querySelectorAll("#ov :is(button, input, select, a[href], [tabindex='0'])")].filter((x) => !x.disabled && x.getClientRects().length), now = this.shadowRoot.activeElement;
-    const end = e.shiftKey ? all[0] : all[all.length - 1];
-    if (all.length && now !== end && all.includes(now)) return;
-    if (all.length && !all.includes(now) && !e.shiftKey) return; // from the window itself to the first one
+    const top = e.key === "Tab" || e.key === "Escape" ? this._onTop : null, now = this.shadowRoot.activeElement;
+    if (!top?.getClientRects().length) return;
+    if (e.key === "Escape") { // what is open handles it itself when it has the keyboard
+      if (top.contains(now)) return;
+      e.stopImmediatePropagation();
+      if (this._dialog) this._closeDialog(); else { this._menu = false; this._render(); }
+      return;
+    }
+    const all = [...top.querySelectorAll("button, input, select, a[href], [tabindex='0']")].filter((x) => !x.disabled && x.getClientRects().length);
+    if (all.includes(now) && now !== (e.shiftKey ? all[0] : all[all.length - 1])) return;
     e.preventDefault();
-    (e.shiftKey ? all[all.length - 1] : all[0])?.focus();
+    e.stopImmediatePropagation();
+    (all[e.shiftKey ? all.length - 1 : 0] || top).focus();
   }
   _closeDialog() { this._dialog = null; this._render(); }
   // These show what plays now, so they are redrawn while open.
@@ -1523,12 +1534,16 @@ class SonosSelectorCard extends HTMLElement {
     const head = this.embedded || (moving && !(heading || this.page || many)) ? "" : `<div class="hd">
       ${this.page && !moving ? `<button class="ib" id="leave" title="Back" aria-label="Back">${icon(ICONS.back, 26)}</button>` : ""}<div class="title">${esc(heading)}</div>
       ${moving ? "" : `<button class="ib" id="search" title="Search music" aria-label="Search music">${icon(ICONS.search, 24)}</button>`}
-      ${many && !moving ? `<button class="room" id="room" aria-haspopup="true" aria-expanded="${!!this._menu}" title="Choose speaker"><span>${esc(this._label(this._moving?.list || group))}</span>${this._moving ? `<div class="sm"></div>` : icon(ICONS.down, 24)}</button>` : ""}</div>`;
+      ${many && !moving ? `<button class="room" id="room" aria-haspopup="true" aria-expanded="${!!this._menu && this._menu !== "vol"}" title="Choose speaker"><span>${esc(this._label(this._moving?.list || group))}</span>${this._moving ? `<div class="sm"></div>` : icon(ICONS.down, 24)}</button>` : ""}</div>`;
     const led = ({ list }) => list.length === 1 && !this._isNow(list); // in a group: last in the list
     const line = (key, off) => ({ list }) => this._rowHtml(list, key, list.includes(me) && this._isNow(list), off);
     const edit = this._canEdit, groups = this._choices.filter((x) => x.list.length > 1), wait = this._moving ? "disabled" : "";
     const panel = (title, rows, foot) => `<div class="mh"><button class="ib" id="mback" title="Back" aria-label="Back">${icon(ICONS.back, 24)}</button><span>${title}</span></div>${rows}${foot ? `<div class="mf">${foot}</div>` : ""}`;
-    const menu = many && !moving ? `${this._menu ? `<div class="mb" id="mb"></div>` : ""}<div class="sps" ${this._menu ? "" : "hidden"}>${this._menu === "groups"
+    const vols = !moving && group.filter((e) => this._hass.states[e]).length > 1;
+    if (this._menu === "vol" && !vols) this._menu = false;
+    const volumes = this._menu === "vol" ? `<div class="va"><div class="vp" tabindex="-1">${panel("Speaker volumes", group.filter((e) => this._hass.states[e]).sort((a, b) => speakers.indexOf(a) - speakers.indexOf(b)).map((e) => `<div class="gl"><label class="tog"><span>${esc(this._name(e))}</span></label>
+      <div class="vol ${this._hass.states[e].attributes.is_volume_muted ? "mut" : ""}">${this._volHtml(e)}</div></div>`).join(""), "")}</div></div>` : "";
+    const menu = many && !moving ? `<div class="sps" tabindex="-1" ${this._menu && this._menu !== "vol" ? "" : "hidden"}>${this._menu === "groups"
       ? panel(edit ? "Select group to edit" : "Select group", groups.map(line("g", wait)).join("") || `<div class="msg">No groups yet.</div>`, edit ? `<button class="lk" id="newgroup" ${wait}>Create new group</button>` : "")
       : panel("Select Player or Group", [...this._choices].sort((a, b) => led(a) - led(b)).map(line("sp")).join(""),
         `<button class="lk" id="group">Edit Groups</button><button class="lk red" id="pauseall" ${wait || !this._sources.some((e) => !this._turning(e)) ? "disabled" : ""}>Pause All</button>`)}</div>` : "";
@@ -1611,9 +1626,15 @@ class SonosSelectorCard extends HTMLElement {
           border: 4px solid rgba(255,255,255,.35); border-top-color: #fff; background: rgba(0,0,0,.35); animation: spin .8s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
         .mb { position: fixed; inset: 0; z-index: 4; }
-        .sps { position: absolute; z-index: 5; top: 52px; right: 12px; width: min(300px, calc(100% - 24px)); box-sizing: border-box; padding: 6px; border-radius: 14px; background: var(--card-background-color, #fff);
+        .va { position: relative; z-index: 5; height: 0; }
+        .ctl .ib { margin: 0 -6px 0 -2px; background: none; border-radius: 20px; }
+        .ib[aria-expanded=true] svg { transform: rotate(180deg); }
+        .sps, .vp { position: absolute; z-index: 5; top: 52px; right: 12px; width: min(300px, calc(100% - 24px)); box-sizing: border-box; padding: 6px; border-radius: 14px; background: var(--card-background-color, #fff);
           border: 1px solid var(--divider-color); box-shadow: 0 8px 28px rgba(0,0,0,.35); }
+        .vp { top: -12px; right: 0; width: min(340px, 100%); }
+        .vp .gl { padding: 0 12px; }
         .sps[hidden] { display: none; }
+        .sps:focus, .vp:focus { outline: none; }
         .sp { width: 100%; min-height: 48px; padding: 0 12px; display: flex; align-items: center; gap: 10px; border: none; border-radius: 10px; background: none; color: var(--primary-text-color); font: inherit; text-align: left; cursor: pointer;
           -webkit-tap-highlight-color: transparent; }
         .sp span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1820,7 +1841,7 @@ class SonosSelectorCard extends HTMLElement {
         .df { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--divider-color); }
       </style>
       <ha-card ${this._dialog ? "inert" : ""}>
-        <div class="top">${moving || !(cover || own) ? "" : `<div class="bg" aria-hidden="true"><img id="bgart" src="${esc(cover || own)}" alt="" decoding="sync"></div>`}
+        <div class="top" ${this._menu ? "inert" : ""}>${moving || !(cover || own) ? "" : `<div class="bg" aria-hidden="true"><img id="bgart" src="${esc(cover || own)}" alt="" decoding="sync"></div>`}
         ${head}${moving ? `<div class="arr"><div class="hint">Drag a button to move it. Drag its corner to change the size. ✕ deletes what is on it.${this._info ? ` ${this._info.shared ? "Everyone shares these buttons." : "These are your own buttons; other users have theirs."}` : ""}</div>
           ${this.embedded ? "" : `<button class="b" id="undo">Cancel</button><button class="b pri" id="done" ${this._dirty ? "" : "disabled"}>Save</button>`}</div>` : `<div class="l3">${live ? esc(from) : ""}</div><div class="np">
           <button class="art" id="big" ${cover || own ? "" : "disabled"} title="Show large" aria-label="Show the picture large">${icon(radio ? ICONS.radio : ICONS.music, 44)}${cover || own ? `<img id="art" src="${esc(cover || own)}" alt="" decoding="sync">` : ""}</button>
@@ -1832,9 +1853,9 @@ class SonosSelectorCard extends HTMLElement {
         </div>
         <div class="ctl">
           <button class="pp ${playing && !start ? "on" : ""}" id="pp" ${start || pressed || this._moving ? "disabled" : ""} title="${doing}" aria-label="${doing}">${(pressed ? pressed.to === "playing" : playing && !start) ? icon(ICONS.play, 48) : icon(ICONS.pause, 48)}${playing && !start && !pressed && !this._moving ? BARS : ""}</button>
-          <div class="vol ${at.is_volume_muted ? "mut" : ""}" ${at.is_volume_muted ? 'title="Muted"' : ""}>${this._mainVolHtml()}</div>
-        </div>`}</div>
-        <div class="grid ${moving ? "moving" : ""} ${playing ? "play" : ""}">${btns}</div>
+          <div class="vol ${at.is_volume_muted ? "mut" : ""}" ${at.is_volume_muted ? 'title="Muted"' : ""}>${this._mainVolHtml()}</div>${vols ? `<button class="ib" id="vols" aria-haspopup="true" aria-expanded="${this._menu === "vol"}" title="Speaker volumes" aria-label="Speaker volumes">${icon(ICONS.down, 24)}</button>` : ""}
+        </div>`}</div>${this._menu ? `<div class="mb" id="mb"></div>` : ""}${volumes}
+        <div class="grid ${moving ? "moving" : ""} ${playing ? "play" : ""}" ${this._menu ? "inert" : ""}>${btns}</div>
         ${this._err ? `<div class="msg err">${esc(this._err)}</div>` : ""}${menu}
       </ha-card>
       ${this._dialog ? this._dialogHtml() : ""}`;
@@ -1848,11 +1869,13 @@ class SonosSelectorCard extends HTMLElement {
       if (el && sel) el.setSelectionRange(...sel);
     }
     // A window keeps the keyboard to itself, and gives it back when it closes.
-    const ov = root.getElementById("ov"), opens = ov && !this._modal;
-    if (opens) this._backTo = focus;
-    if (ov && !root.activeElement && (opens || act || document.activeElement === document.body)) (root.querySelector(".dlg") || ov).focus({ preventScroll: true });
-    if (!ov && this._modal && this._backTo && !root.activeElement) root.querySelector(this._backTo)?.focus({ preventScroll: true });
-    this._modal = !!ov;
+    const top = this._onTop, now = this._dialog ? "window" : this._menu || "", was = this._modal || "";
+    this._modal = now;
+    if (now === "window" && was !== now) this._backTo = focus;
+    const give = (s) => { if (s && !root.activeElement) root.querySelector(s)?.focus({ preventScroll: true }); };
+    if (was === "window" && was !== now) give(this._backTo);
+    else if (was && !now) give(was === "vol" ? "#vols" : "#room");
+    if (top && !root.activeElement && (was !== now || act || document.activeElement === document.body)) (root.querySelector(".dlg") || top).focus({ preventScroll: true });
   }
 
   // Follows the slider while it is dragged. One request at a time, so a slow speaker only skips
@@ -2137,7 +2160,8 @@ class SonosSelectorCard extends HTMLElement {
     click("search", () => this._openSearch());
     click("leave", () => this.page.back());
     click("room", () => { this._menu = !this._menu; this._render(); });
-    click("mback", () => { this._menu = this._menu === "groups"; this._render(); r.getElementById("room")?.focus({ preventScroll: true }); });
+    click("mback", () => { this._menu = this._menu === "groups"; this._render(); });
+    click("vols", () => { this._menu = "vol"; this._render(); });
     click("mb", () => { this._menu = false; this._render(); });
     r.querySelector("ha-card").onkeydown = (e) => { if (e.key === "Escape" && this._menu) { this._menu = false; this._render(); } };
     r.querySelectorAll(".tr img").forEach((im) => (im.onerror = () => im.remove()));
@@ -2145,7 +2169,15 @@ class SonosSelectorCard extends HTMLElement {
     r.querySelectorAll("[data-tr]").forEach((el) => (el.onclick = () => this._jump(+el.dataset.tr)));
     r.querySelectorAll("[data-sp]").forEach((el) => (el.onclick = () => this._select(el.dataset.sp.split(","))));
     r.querySelectorAll("input[data-vol]").forEach((v) => {
-    const set = () => (v.dataset.vol === "*" ? this._setGroupVolume(+v.value) : this._setVolume(v.dataset.vol, +v.value));
+    const set = () => {
+      if (v.dataset.vol === "*") this._setGroupVolume(+v.value);
+      else { this._gv = null; this._setVolume(v.dataset.vol, +v.value); } // the group's slider goes on from here
+      const group = this._group();
+      r.querySelectorAll("input[data-vol]").forEach((x) => { // the others follow at once
+        const e = x.dataset.vol, now = x === v ? null : e === "*" ? (v.dataset.vol === "*" ? null : this._groupVol(group.filter((y) => this._hass.states[y]))) : this._vols?.[e]?.value;
+        if (now != null) { x.value = now; x.style.setProperty("--v", now + "%"); }
+      });
+    };
     v.addEventListener("pointerdown", () => (this._drag = true));
     // "change" doesn't fire when the value ends up unchanged, so release on pointer end too.
     ["pointerup", "pointercancel"].forEach((ev) => v.addEventListener(ev, () => setTimeout(() => (this._drag = false))));
@@ -2171,7 +2203,7 @@ class SonosSelectorCard extends HTMLElement {
     on("close", () => this._closeDialog());
     if (d.view === "cover") on("ov", () => this._closeDialog()); // nothing to lose here
     // Clicking outside does nothing on purpose: it is too easy to lose what you were editing.
-    on("ov", (e) => { if (e.key === "Escape") this._closeDialog(); else if (e.key === "Tab") this._keepIn(e); }, "onkeydown");
+    on("ov", (e) => { if (e.key === "Escape") this._closeDialog(); }, "onkeydown");
     // menu
     r.querySelectorAll("[data-cap]").forEach((el) => (el.onclick = () => this._openCapture(el.dataset.cap)));
     on("delpic", () => this._setPicture(null));

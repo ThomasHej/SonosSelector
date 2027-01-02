@@ -71,7 +71,7 @@ window (or *Settings → Devices & services → Sonos Selector → Configure*). 
   Choosing a group makes its speakers play together, with the music shown on the card if one of them plays it, or else what one of them plays.
   A speaker in a group is gray, at the end of the list. Choosing it ends the group: the music goes on there, and the others become silent.
   Tap a group there to change its name and speakers, set the volume of each one, or delete it. The music goes on
-  while you change a group that plays. The volume slider on the card changes all of them.
+  while you change a group that plays. The volume slider on the card changes all of them. The arrow next to it opens the volume of each speaker; the slider shows their average.
   A group made in the Sonos app shows up too, and and *Save* makes it stay. The groups are the same for everyone.
 - **Several devices:** changes to buttons and groups show up at once on all devices that have the card open.
 - After a tap, the button shows a spinner and play/pause is gray until the new music plays.
