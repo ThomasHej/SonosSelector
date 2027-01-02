@@ -286,6 +286,8 @@ class SonosSelectorCard extends HTMLElement {
   _plays(e) { return this._hass.states[e]?.state === "playing"; }
   // Everything that plays, by its leading speaker.
   get _sources() { return [...new Set(this._speakers.map((e) => this._lead(e)))].filter((e) => this._plays(e)); }
+  // Made in the Sonos app and not saved: gone when the speakers part.
+  _isTemporary(list) { return list.length > 1 && !!this._groups && !this._groups.some((g) => sameSet(g.members, list)); }
   _isNow(list) { return sameSet(list, this._group(list[0])); }
   // What a speaker plays, in a few words.
   _what(e) {
@@ -321,7 +323,7 @@ class SonosSelectorCard extends HTMLElement {
   _whoHtml(list) {
     const off = list.some((e) => !this._hass.states[e] || this._hass.states[e].state === "unavailable"), now = this._isNow(list), many = list.length > 1, lead = this._lead(list[0]);
     const what = now ? [this._what(lead) && this._from(lead), this._what(lead) || "Nothing is playing"] : many ? ["Not active"] : [`Controlled by group ${this._label(this._group(list[0]))}`, "Selecting this speaker will deactivate the group"];
-    const lines = [many && this._label(list) !== this._names(list) && this._names(list), ...(off ? ["Not available"] : what)].filter(Boolean);
+    const lines = [many && this._label(list) !== this._names(list) && this._names(list), this._isTemporary(list) && "Temporary group", ...(off ? ["Not available"] : what)].filter(Boolean);
     return `<span class="who"><b><span>${esc(this._label(list))}</span>${many ? icon(ICONS.link, 18) : ""}</b>${lines.map((t) => `<small>${esc(t)}</small>`).join("")}</span>`;
   }
   // A line in a list, with its own button for play and pause. Key: what a tap on the line does.
@@ -1981,7 +1983,7 @@ class SonosSelectorCard extends HTMLElement {
       const foot = (links) => `<div class="df form">${error ? `<div class="err">${esc(error)}</div>` : ""}${ask ? `<div>Are you sure you want to delete group ${esc(this._label(make.old))}? If all you want to do is to have speakers play different things (ungroup), just select one of the speakers, that will deactivate the group but keep it for later selection.</div>` : ""}<div class="lks">${links.join("")}</div></div>`;
       if (!this._canEdit) return foot([link("nogroup", "Back")]);
       if (ask) return foot([link("gdel", "Delete Group", true, off), link("gkeep", "Cancel")]);
-      return foot([link("create", make.old ? "Save" : "Create", false, off), ...(make.old ? [link("gask", "Delete Group", true, off)] : []), link("nogroup", "Cancel")]);
+      return foot([link("create", !make.old ? "Create" : this._isTemporary(make.old) ? "Keep group" : "Save", false, off), ...(make.old ? [link("gask", "Delete Group", true, off)] : []), link("nogroup", "Cancel")]);
     }
     const f = this._dialog.form;
     if (this._dialog.view !== "form" || f.loading || (!f.edit && !f.data)) return "";
