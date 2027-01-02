@@ -26,9 +26,6 @@ const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x))
 const listName = (s) => (s || "").replace(/^HA: (.*?)( \(\d+\))?$/, "$1");
 const isListId = (id) => isList("link", id) || id.startsWith("x-rincon-cpcontainer:");
 const BARS = `<div class="eq"><i></i><i></i><i></i></div>`; // moves while music plays
-// A play triangle made of bars that move like an equalizer, on a faint whole one.
-const PLAYBARS = `<svg class="pb" width="48" height="48" viewBox="0 0 24 24"><path fill="currentColor" opacity=".3" d="${ICONS.play}"/><clipPath id="tri"><path d="${ICONS.play}"/></clipPath><g clip-path="url(#tri)" fill="currentColor">${
-  [0, 1, 2, 3, 4].map((i) => { const x = 8 + i * 2.15, h = 14 * (1 - (x - 8) / 11); return `<rect x="${x.toFixed(2)}" y="${(12 - h / 2).toFixed(2)}" width="1.6" height="${h.toFixed(2)}"/>`; }).join("")}</g></svg>`;
 // Bars and how they move. The negative delay keeps them in step when something is drawn again.
 const barsCss = () => `
         :host { --t: -${Date.now() % 12000}ms; }
@@ -37,14 +34,7 @@ const barsCss = () => `
         .eq i:nth-child(2) { animation-duration: .6s; animation-direction: alternate-reverse; }
         .eq i:nth-child(3) { animation-duration: 1s; }
         @keyframes eq { from { transform: scaleY(.25); } to { transform: scaleY(1); } }
-        .pb rect { transform-box: fill-box; transform-origin: center; animation: pb .9s ease-in-out var(--t) infinite alternate; }
-        .pb rect:nth-child(2) { animation-duration: .6s; animation-direction: alternate-reverse; }
-        .pb rect:nth-child(3) { animation-duration: .75s; }
-        .pb rect:nth-child(4) { animation-duration: .5s; animation-direction: alternate-reverse; }
-        .pb rect:nth-child(5) { animation-duration: .7s; }
-        .pp:disabled .pb rect { animation: none; }
-        @keyframes pb { from { transform: scaleY(.35); } to { transform: scaleY(1); } }
-        @media (prefers-reduced-motion: reduce) { .eq i, .pb rect { animation: none; } }`;
+        @media (prefers-reduced-motion: reduce) { .eq i { animation: none; } }`;
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const kindIcon = (cls, type, title) => {
   const t = `${cls || ""} ${type || ""} ${title || ""}`.toLowerCase();
@@ -1724,7 +1714,10 @@ class SonosSelectorCard extends HTMLElement {
           -webkit-tap-highlight-color: transparent; transition: transform .12s, background .2s; }
         .ctl button:active { transform: scale(.92); }
         .ctl button:focus-visible, .b:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
-        .pp { width: 52px; height: 52px; background: none; color: var(--primary-color); }
+        /* The space to the right of the symbol is only for the bars, so nothing moves when they come and go. */
+        .ctl .pp { width: 68px; height: 52px; padding-left: 2px; justify-content: flex-start; border-radius: 26px; background: none; color: var(--primary-color); }
+        .pp svg { flex: none; }
+        .pp .eq { flex: none; width: 20px; height: 24px; margin-left: -5px; gap: 3px; }
         .pp.on { color: ${YELLOW}; }
         .pp:disabled { color: var(--disabled-text-color, #9e9e9e); cursor: default; }
         .nx { width: 44px; height: 44px; background: transparent; color: var(--primary-text-color); }
@@ -1823,7 +1816,7 @@ class SonosSelectorCard extends HTMLElement {
               <button class="ib" id="nx" title="Next track" aria-label="Next track">${icon(ICONS.next, 26)}</button>` : ""}</div></div>
         </div>
         <div class="ctl">
-          <button class="pp ${playing && !start ? "on" : ""}" id="pp" ${start || pressed || this._moving ? "disabled" : ""} title="${doing}" aria-label="${doing}">${(pressed ? pressed.to === "playing" : playing && !start) ? PLAYBARS : icon(ICONS.pause, 48)}</button>
+          <button class="pp ${playing && !start ? "on" : ""}" id="pp" ${start || pressed || this._moving ? "disabled" : ""} title="${doing}" aria-label="${doing}">${(pressed ? pressed.to === "playing" : playing && !start) ? icon(ICONS.play, 48) : icon(ICONS.pause, 48)}${playing && !start && !pressed && !this._moving ? BARS : ""}</button>
           <div class="vol ${at.is_volume_muted ? "mut" : ""}" ${at.is_volume_muted ? 'title="Muted"' : ""}>${this._mainVolHtml()}</div>
         </div>`}</div>
         <div class="grid ${moving ? "moving" : ""} ${playing ? "play" : ""}">${btns}</div>
