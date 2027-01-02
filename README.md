@@ -69,7 +69,7 @@ window (or *Settings → Devices & services → Sonos Selector → Configure*). 
   *Copy music from* what the group shall play, or *[None]*. The music goes on without a break. Speakers it came from that aren't in the group
   become silent, as the music moves along. Give the group a name such as *Party* if you like. It then stays in the list, for example *A*, *B* and *A + B*.
   Choosing a group makes its speakers play together, with the music shown on the card if one of them plays it, or else what one of them plays.
-  A speaker in a group is gray in the list. Choosing it ends the group: the music goes on there, and the others become silent.
+  A speaker in a group is gray, at the end of the list. Choosing it ends the group: the music goes on there, and the others become silent.
   Tap a group in *Groups* and then *Edit* to change its name and speakers or set the volume of each one, or *Delete*. The music goes on
   while you change a group that plays. The volume slider on the card changes all of them.
   A group made in the Sonos app shows up too, and *Edit* and *Save* makes it stay. The groups are the same for everyone.

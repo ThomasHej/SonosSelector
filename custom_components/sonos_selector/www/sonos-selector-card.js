@@ -26,6 +26,9 @@ const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x))
 const listName = (s) => (s || "").replace(/^HA: (.*?)( \(\d+\))?$/, "$1");
 const isListId = (id) => isList("link", id) || id.startsWith("x-rincon-cpcontainer:");
 const BARS = `<div class="eq"><i></i><i></i><i></i></div>`; // moves while music plays
+// A play triangle made of bars that move like an equalizer, on a faint whole one.
+const PLAYBARS = `<svg class="pb" width="48" height="48" viewBox="0 0 24 24"><path fill="currentColor" opacity=".3" d="${ICONS.play}"/><clipPath id="tri"><path d="${ICONS.play}"/></clipPath><g clip-path="url(#tri)" fill="currentColor">${
+  [0, 1, 2, 3, 4].map((i) => { const x = 8 + i * 2.15, h = 14 * (1 - (x - 8) / 11); return `<rect x="${x.toFixed(2)}" y="${(12 - h / 2).toFixed(2)}" width="1.6" height="${h.toFixed(2)}"/>`; }).join("")}</g></svg>`;
 // Bars and how they move. The negative delay keeps them in step when something is drawn again.
 const barsCss = () => `
         :host { --t: -${Date.now() % 12000}ms; }
@@ -34,7 +37,14 @@ const barsCss = () => `
         .eq i:nth-child(2) { animation-duration: .6s; animation-direction: alternate-reverse; }
         .eq i:nth-child(3) { animation-duration: 1s; }
         @keyframes eq { from { transform: scaleY(.25); } to { transform: scaleY(1); } }
-        @media (prefers-reduced-motion: reduce) { .eq i { animation: none; } }`;
+        .pb rect { transform-box: fill-box; transform-origin: center; animation: pb .9s ease-in-out var(--t) infinite alternate; }
+        .pb rect:nth-child(2) { animation-duration: .6s; animation-direction: alternate-reverse; }
+        .pb rect:nth-child(3) { animation-duration: .75s; }
+        .pb rect:nth-child(4) { animation-duration: .5s; animation-direction: alternate-reverse; }
+        .pb rect:nth-child(5) { animation-duration: .7s; }
+        .pp:disabled .pb rect { animation: none; }
+        @keyframes pb { from { transform: scaleY(.35); } to { transform: scaleY(1); } }
+        @media (prefers-reduced-motion: reduce) { .eq i, .pb rect { animation: none; } }`;
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const kindIcon = (cls, type, title) => {
   const t = `${cls || ""} ${type || ""} ${title || ""}`.toLowerCase();
@@ -319,7 +329,7 @@ class SonosSelectorCard extends HTMLElement {
   // Single: what this speaker plays, also in a group.
   _whoHtml(list, single = false) {
     const off = list.some((e) => !this._hass.states[e] || this._hass.states[e].state === "unavailable"), now = single || this._isNow(list), many = list.length > 1, lead = this._lead(list[0]);
-    const what = now ? [this._what(lead) && this._from(lead), this._what(lead)] : many ? [] : [`Controlled by group ${this._label(this._group(list[0]))}`, "Selecting this speaker will deactivate the group"];
+    const what = now ? [this._what(lead) && this._from(lead), this._what(lead) || "Nothing is playing"] : many ? ["Not active"] : [`Controlled by group ${this._label(this._group(list[0]))}`, "Selecting this speaker will deactivate the group"];
     const lines = [many && this._label(list) !== this._names(list) && this._names(list), ...(off ? ["Not available"] : what)].filter(Boolean);
     return `<span class="who"><b><span>${esc(this._label(list))}</span>${many ? icon(ICONS.link, 18) : ""}</b>${lines.map((t) => `<small>${esc(t)}</small>`).join("")}</span>${single && !off && this._plays(lead) ? `<div class="on">${BARS}</div>` : ""}`;
   }
@@ -1516,7 +1526,8 @@ class SonosSelectorCard extends HTMLElement {
       ${this.page && !moving ? `<button class="ib" id="leave" title="Back" aria-label="Back">${icon(ICONS.back, 26)}</button>` : ""}<div class="title">${esc(heading)}</div>
       ${moving ? "" : `<button class="ib" id="search" title="Search music" aria-label="Search music">${icon(ICONS.search, 24)}</button>`}
       ${many && !moving ? `<button class="room" id="room" aria-haspopup="true" aria-expanded="${!!this._menu}" title="Choose speaker"><span>${esc(this._label(this._moving?.list || group))}</span>${this._moving ? `<div class="sm"></div>` : icon(ICONS.down, 24)}</button>` : ""}</div>`;
-    const menu = many && !moving ? `${this._menu ? `<div class="mb" id="mb"></div>` : ""}<div class="sps" ${this._menu ? "" : "hidden"}>${this._choices.map(({ list }) => {
+    const led = ({ list }) => list.length === 1 && !this._isNow(list); // in a group: last in the list
+    const menu = many && !moving ? `${this._menu ? `<div class="mb" id="mb"></div>` : ""}<div class="sps" ${this._menu ? "" : "hidden"}>${[...this._choices].sort((a, b) => led(a) - led(b)).map(({ list }) => {
       return this._rowHtml(list, "sp", list.includes(me) && this._isNow(list));
     }).join("")}<div class="btns mf"><button class="b pri" id="group">Groups</button><button class="b red" id="pauseall" ${this._moving || !this._sources.some((e) => !this._turning(e)) ? "disabled" : ""}>Pause All</button></div></div>` : "";
     const skip = live && (inQueue || at.media_duration);
@@ -1812,7 +1823,7 @@ class SonosSelectorCard extends HTMLElement {
               <button class="ib" id="nx" title="Next track" aria-label="Next track">${icon(ICONS.next, 26)}</button>` : ""}</div></div>
         </div>
         <div class="ctl">
-          <button class="pp ${playing && !start ? "on" : ""}" id="pp" ${start || pressed || this._moving ? "disabled" : ""} title="${doing}" aria-label="${doing}">${icon((pressed ? pressed.to === "playing" : playing && !start) ? ICONS.play : ICONS.pause, 48)}</button>
+          <button class="pp ${playing && !start ? "on" : ""}" id="pp" ${start || pressed || this._moving ? "disabled" : ""} title="${doing}" aria-label="${doing}">${(pressed ? pressed.to === "playing" : playing && !start) ? PLAYBARS : icon(ICONS.pause, 48)}</button>
           <div class="vol ${at.is_volume_muted ? "mut" : ""}" ${at.is_volume_muted ? 'title="Muted"' : ""}>${this._mainVolHtml()}</div>
         </div>`}</div>
         <div class="grid ${moving ? "moving" : ""} ${playing ? "play" : ""}">${btns}</div>
