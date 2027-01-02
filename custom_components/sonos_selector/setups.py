@@ -20,7 +20,7 @@ from .const import DOMAIN, SIGNAL_CHANGED
 
 _LOGGER = logging.getLogger(__name__)
 
-GONE_AFTER = 3600  # seconds before a playlist that can't be read counts as deleted
+SECONDS = 0.8  # that Sonos takes to put a track in a playlist
 
 BIG = ((0, 0), (2, 0), (0, 2), (2, 2))
 
@@ -78,7 +78,7 @@ class Setups:
         self.tokens = None  # the logins for searching, see search.py
         self.played = 0  # how many times a button was tapped
         self.editing = asyncio.Lock()  # one change of a queue at a time
-        self.copying: set[tuple[str, str]] = set()  # user and playlist of which a copy is being made
+        self._jobs: dict[tuple[str, str], dict] = {}  # copies being made, by owner and playlist
         self._loose: dict[str, list[dict]] = {}  # hidden tracks of queues that no button started
         self.pending: dict[str, tuple] = {}  # logins begun in the card: speaker and two codes
 
@@ -161,7 +161,7 @@ class Setups:
         }
         return captured | {
             known["copy"] for owned in self._data.get("lists", {}).values() for known in owned.values() if known["copy"]
-        }
+        } | {p["draft"]["id"] for p in self._data["playing"].values() if p and p.get("draft", {}).get("own")}
 
     async def async_save(
         self, entity_id: str, user, base: int | None, rev: int, buttons: list[dict]
@@ -263,7 +263,8 @@ class Setups:
         await self._save()
 
     # ---- playlists: what somebody changed in them, and how they were the last time ----
-    # lists: {owner: {preset id: see capture.new_memo()}}, where the owner is a user id, or "" when shared
+    # lists: {owner: {key: see capture.new_memo()}}, where the owner is a user id, or "" when shared.
+    # The key is the preset's id, or its own "list" when it was changed before it got a button.
 
     def owner(self, user_id: str) -> str:
         return "" if self.shared else user_id
@@ -283,22 +284,68 @@ class Setups:
         return before - self._all_playlists()
 
     @callback
-    def loaded(self, user_id: str, preset: str, result: dict) -> tuple[str | None, set[str]]:
-        """A button's playlist was started. Returns what happened to the original, and unused copies.
-
-        It may only be out of reach for now. So it is given up when that is still so after an hour.
-        """
-        known, now = self.memo(user_id, preset), time.time()
-        what, event = {"last": result["last"], "copy": result["copy"], "live": result["live"], "failed": None}, None
-        if not known:  # with the order from up to v0.47
-            what |= {k: result[k] for k in ("deleted", "hidden", "moved")}
-        if result["lost"] and result["live"]:
-            since = (known or {}).get("failed") or now
-            event = "gone" if now - since >= GONE_AFTER else "unreachable"
-            what |= {"live": False} if event == "gone" else {"failed": since}
-        elif result["live"]:
+    def loaded(self, user_id: str, preset: str, result: dict) -> set[str]:
+        """A button's playlist was started. Returns the copies that aren't used any more."""
+        what = {k: result[k] for k in ("last", "live", "copy")}
+        if result["live"]:
             what["copy"] = None
-        return event, self.remember(user_id, preset, **what)
+        if not self.memo(user_id, preset):  # with the order from up to v0.47
+            what |= {k: result[k] for k in lists.empty()}
+        return self.remember(user_id, preset, **what)
+
+    # ---- an original that is gone: its copy is being made ----
+
+    def job(self, user_id: str, preset: str) -> dict | None:
+        return self._jobs.get((self.owner(user_id), preset))
+
+    @callback
+    def set_job(self, owner: str, preset: str, done: int | None, total: int = 0) -> None:
+        """Done is the number of tracks, None when it is over."""
+        if done is None:
+            self._jobs.pop((owner, preset), None)
+        else:
+            job = self._jobs.setdefault((owner, preset), {"began": time.monotonic()})
+            job |= {"done": done, "total": total}
+        self._changed()
+
+    def jobs(self, user_id: str) -> dict[str, dict]:
+        """How far they are, for the cards: {playlist: tracks done, of how many, seconds left}."""
+        out = {}
+        for (owner, preset), job in self._jobs.items():
+            if owner == self.owner(user_id):
+                done, total = job["done"], job["total"]
+                each = (time.monotonic() - job["began"]) / done if done > 2 else SECONDS
+                out[preset] = {"done": done, "total": total, "left": round(each * (total - done))}
+        return out
+
+    # ---- a playlist that plays without a button: a draft, which can be put on one ----
+    # {"key", "kind", "id", "meta", "title", "own"} and what capture.new_memo() has
+
+    def draft(self, entity_id: str, key: str) -> dict | None:
+        """What plays with this draft, this speaker first."""
+        everything = self._data["playing"]
+        found = [everything.get(entity_id), *everything.values()]
+        return next((p for p in found if p and p.get("draft", {}).get("key") == key), None)
+
+    @callback
+    def keep_draft(self, playing: dict, user_id: str, button: str) -> dict:
+        """It gets a button: its changes now belong to that. Returns what to store on the button."""
+        draft = playing.pop("draft")
+        self.remember(user_id, draft["key"], **{k: draft[k] for k in new_memo()})
+        playing |= {"id": draft["id"], "button": button, "list": draft["key"], "owner": self.owner(user_id)}
+        self.played += 1
+        self._changed()
+        return {k: draft[k] for k in ("kind", "id", "meta", "own")} | {"list": draft["key"]}
+
+    @callback
+    def forget_draft(self, playing: dict) -> set[str]:
+        """Returns the Sonos playlists that aren't used any more."""
+        before = self._all_playlists()
+        playing.pop("draft")
+        self.played += 1
+        self._changed()
+        self._store.async_delay_save(lambda: self._data, 5)
+        return before - self._all_playlists()
 
     def old_order(self, preset: str) -> list[str] | None:
         """Up to v0.47 the whole order was kept, for everybody."""
@@ -307,7 +354,7 @@ class Setups:
     def _forget_unused(self) -> None:
         """Only keep what belongs to a button."""
         def presets(setup: dict | None) -> set[str]:
-            return {p["id"] for b in (setup or {}).get("buttons", []) if (p := b.get("p")) and p.get("id")}
+            return {p.get("list") or p["id"] for b in (setup or {}).get("buttons", []) if (p := b.get("p")) and p.get("id")}
 
         speakers = self._data["speakers"].values()
         for owner, owned in self._data.get("lists", {}).items():
@@ -359,8 +406,11 @@ class Setups:
         return [p for p in found if p and p["print"]]
 
     @callback
-    def set_playing(self, entity_id: str, playing: dict | None) -> None:
+    def set_playing(self, entity_id: str, playing: dict | None) -> set[str]:
+        """Returns the Sonos playlists that aren't used any more."""
+        before = self._all_playlists()
         self._data["playing"][entity_id] = playing
         self.played += 1
         self._changed()
         self._store.async_delay_save(lambda: self._data, 5)
+        return before - self._all_playlists()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from urllib.parse import urlparse
+from uuid import uuid4
 
 import voluptuous as vol
 
@@ -19,7 +20,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
 from . import capture, lists, search
-from .const import DOMAIN, FRONTEND_URL, SIGNAL_CHANGED, VERSION
+from .const import DOMAIN, FRONTEND_URL, PLAYLIST_PREFIX, SIGNAL_CHANGED, VERSION
 from .setups import Conflict, NotAllowed, Setups
 
 _LOGGER = logging.getLogger(__name__)
@@ -52,6 +53,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ws_jump,
         ws_edit,
         ws_list,
+        ws_draft,
         ws_search,
         ws_about,
         ws_login,
@@ -211,6 +213,7 @@ async def ws_remove(hass: HomeAssistant, connection, msg) -> None:
         vol.Optional("button", default=""): str,
         vol.Optional("title", default=""): str,  # of something played from a search
         vol.Optional("name", default=""): str,  # of the button
+        vol.Optional("list", default=""): str,  # what its changes are kept under, if not its id
         vol.Required("preset_id"): str,  # playlist title, or the uri/link for the other kinds
         vol.Optional("meta", default=""): str,
         vol.Optional("shuffle", default=True): bool,
@@ -219,60 +222,78 @@ async def ws_remove(hass: HomeAssistant, connection, msg) -> None:
 )
 @websocket_api.async_response
 async def ws_play(hass: HomeAssistant, connection, msg) -> None:
-    """Play a preset, with the changes made to it when it is on a button."""
-    setups, preset, user = hass.data.get(DOMAIN), msg["preset_id"], connection.user
-    memo = None
-    if setups and msg["button"] and msg["kind"] in _LISTS:
-        memo = setups.memo(user.id, preset) or {"order": setups.old_order(preset)}
-        memo["name"] = msg["name"]
+    """Play a preset, with the changes made to it when it is on a button.
+
+    Original tells what happened when it is gone: "gone" when the local copy plays now, "missing"
+    when that still has to be made and nothing plays.
+    """
+    setups, preset, user, entity_id = hass.data.get(DOMAIN), msg["preset_id"], connection.user, msg["entity_id"]
+    key, memo = msg["list"] or preset, None
+    many = setups and msg["kind"] in _LISTS
+    if many and msg["button"]:
+        if setups.job(user.id, key):
+            connection.send_result(msg["id"], {"original": "missing"})
+            return
+        memo = setups.memo(user.id, key) or {"order": setups.old_order(preset)}
     args = (msg["kind"], preset, msg["meta"], msg["shuffle"], msg["repeat"], memo)
     if (result := await _run(hass, connection, msg, capture.play, *args)) is None:
         return
-    event = None
-    if memo:
-        event, unused = setups.loaded(user.id, preset, result)
-        async_remove_playlists(hass, msg["entity_id"], unused)
+    if not result["played"]:
+        async_rebuild(hass, setups, entity_id, user.id, key, result["last"], msg["name"])
+        connection.send_result(msg["id"], {"original": "missing"})
+        return
     playing = {"id": preset, "button": msg["button"], "title": msg["title"], "print": None, "ghosts": result["ghosts"]}
+    original = None
     if memo:
-        playing["owner"] = setups.owner(user.id)
+        original = "gone" if memo.get("live", True) and not result["live"] else None
+        async_remove_playlists(hass, entity_id, setups.loaded(user.id, key, result))
+        playing |= {"owner": setups.owner(user.id), "list": key}
+    elif many and setups.can_edit(user):
+        playing["draft"] = _draft(msg["kind"], preset, msg["meta"], msg["title"], result["last"])
     try:
-        ip = _speaker_ip(hass, msg["entity_id"])
+        ip = _speaker_ip(hass, entity_id)
         playing["print"] = await hass.async_add_executor_job(capture.fingerprint, ip)
     except Exception as err:  # noqa: BLE001 - the music plays; the button just isn't marked
-        _LOGGER.warning("Can't tell what %s plays: %r", msg["entity_id"], err)
+        _LOGGER.warning("Can't tell what %s plays: %r", entity_id, err)
     if setups:
-        setups.set_playing(msg["entity_id"], playing)
-    connection.send_result(msg["id"], {"original": event})
-    if memo and result["rest"] is not None:
+        async_remove_playlists(hass, entity_id, setups.set_playing(entity_id, playing))
+    connection.send_result(msg["id"], {"original": original})
+
+
+def _draft(kind: str, preset: str, meta: str, title: str, last: list[dict], own: bool = False) -> dict:
+    """A playlist without a button, see Setups.draft."""
+    about = {"key": "d:" + uuid4().hex[:12], "kind": kind, "id": preset, "meta": meta, "title": title, "own": own}
+    return about | capture.new_memo() | {"last": last}
+
+
+@callback
+def async_rebuild(
+    hass: HomeAssistant, setups: Setups, entity_id: str, user_id: str, key: str, tracks: list[dict], name: str
+) -> None:
+    """The original is gone: make a local copy from the tracks it had. The cards show how far it is."""
+    owner = setups.owner(user_id)
+
+    def report(done: int) -> None:  # called from a worker thread
+        hass.loop.call_soon_threadsafe(progress, done)
+
+    @callback
+    def progress(done: int) -> None:
+        if setups.job(user_id, key):
+            setups.set_job(owner, key, done, len(tracks))
+
+    async def run() -> None:
         try:
-            await _put_together(hass, setups, msg, user.id, playing, result)
-        except Exception as err:  # noqa: BLE001 - the music already plays
-            _LOGGER.warning("Could not get all of %s back: %r", preset, err)
+            args = (_speaker_ip(hass, entity_id), tracks, name, report, lambda: hass.is_stopping)
+            copy = await hass.async_add_executor_job(capture.rebuild, *args)
+            unused = setups.remember(user_id, key, live=False, copy=copy)
+            async_remove_playlists(hass, entity_id, unused)
+        except Exception as err:  # noqa: BLE001 - it starts again when the button is tapped
+            _LOGGER.warning("Could not make a local copy of %s: %r", name, err)
+        finally:
+            setups.set_job(owner, key, None)
 
-
-async def _put_together(hass: HomeAssistant, setups: Setups, msg, user_id: str, playing: dict, result: dict) -> None:
-    """The original is gone and so far only its first tracks play: add the others, then make a copy."""
-    entity_id, preset, rest = msg["entity_id"], msg["preset_id"], result["rest"]
-    ip, run = _speaker_ip(hass, entity_id), hass.async_add_executor_job
-    while rest:
-        async with setups.editing:
-            if setups.playing(entity_id) is not playing or await run(capture.fingerprint, ip) != playing["print"]:
-                break  # something else plays now
-            await run(capture.put, ip, rest[:4])
-            del rest[:4]
-            playing["print"] = await run(capture.fingerprint, ip)
-    if (user_id, preset) in setups.copying:
-        return
-    setups.copying.add((user_id, preset))
-    try:
-        copy = await run(capture.rebuild, ip, result["last"], msg["name"])
-    finally:
-        setups.copying.discard((user_id, preset))
-    known = setups.memo(user_id, preset)
-    if known and not known["copy"] and (known["failed"] or not known["live"]):
-        setups.remember(user_id, preset, copy=copy)
-    else:  # the original is back
-        async_remove_playlists(hass, entity_id, {copy})
+    setups.set_job(owner, key, 0, len(tracks))
+    hass.async_create_background_task(run(), f"{DOMAIN} copy")
 
 
 @websocket_api.websocket_command(
@@ -358,29 +379,49 @@ async def ws_edit(hass: HomeAssistant, connection, msg) -> None:
     async with setups.editing:
         if (before := await _run(hass, connection, msg, capture.fingerprint)) is None:
             return
-        action, user = msg["action"], connection.user
-        playing = next((p for p in setups.all_playing(msg["entity_id"]) if p["print"] == before), None)
-        keep, memo = setups.may_keep(user, playing), None
-        if keep and (memo := setups.memo(user.id, playing["id"])):
-            keys = [capture.track_key(t["uri"]) for t in memo["last"]]
+        action, user, entity_id = msg["action"], connection.user, msg["entity_id"]
+        lasting = action in ("delete", "hide", "unhide")
+        playing = next((p for p in setups.all_playing(entity_id) if p["print"] == before), None)
+        if playing and playing["button"] and "owner" not in playing:  # started before the update to v0.48
+            playing["owner"] = setups.owner(user.id)
+        memo, key = None, None
+        if setups.may_keep(user, playing):
+            key = playing.get("list") or playing["id"]
+            memo = setups.memo(user.id, key) or capture.new_memo()
+            if not memo["last"] and (now := await _run(hass, connection, msg, capture.queue)) is None:
+                return
+            memo["last"] = memo["last"] or now
+        elif setups.can_edit(user) and before.startswith("queue:"):
+            if not playing and (lasting or action == "move"):  # started in the Sonos app
+                state = hass.states.get(entity_id)
+                title = (state and state.attributes.get("media_playlist") or "Playlist").removeprefix(PLAYLIST_PREFIX)
+                if (made := await _run(hass, connection, msg, capture.adopt, title)) is None:
+                    return
+                playing = {"id": "", "button": "", "title": title, "print": before, "ghosts": []}
+                playing["draft"] = _draft("playlist", made["copy"], "", title, made["last"], own=True)
+                async_remove_playlists(hass, entity_id, setups.set_playing(entity_id, playing))
+            memo = (playing or {}).get("draft")
+        keys = [capture.track_key(t["uri"]) for t in memo["last"]] if memo else []
         order = [i.split("\n")[0] for i in lists.arrange(keys, memo)] if memo else []
         args = (action, msg["index"], msg["uri"], msg["to"], setups.ghosts().get(before, []), order)
         if (result := await _run(hass, connection, msg, capture.edit, *args)) is None:
             return
         after = before
-        if action in ("delete", "hide", "unhide"):
+        if lasting:
             try:
-                after = await hass.async_add_executor_job(capture.fingerprint, _speaker_ip(hass, msg["entity_id"]))
+                after = await hass.async_add_executor_job(capture.fingerprint, _speaker_ip(hass, entity_id))
             except Exception as err:  # noqa: BLE001 - the button just isn't marked any more
-                _LOGGER.debug("Can't tell what %s plays: %r", msg["entity_id"], err)
+                _LOGGER.debug("Can't tell what %s plays: %r", entity_id, err)
         kept = False
-        if memo and (action in ("delete", "hide", "unhide") or action == "move" and not result["shuffled"]):
-            key, at, shown, to, ghost = result["record"]
-            if kept := lists.record(keys, memo, action, key, at, shown, to, ghost) is not None:
-                setups.remember(user.id, playing["id"], **{k: memo[k] for k in lists.empty()})
+        # Up to v0.47 a shuffled queue wasn't in Sonos' shuffle mode.
+        if memo and (lasting or action == "move" and not result["shuffled"] and not playing.get("shuffle")):
+            track, at, shown, to, ghost = result["record"]
+            if (kept := lists.record(keys, memo, action, track, at, shown, to, ghost) is not None) and key:
+                setups.remember(user.id, key, last=memo["last"], **{k: memo[k] for k in lists.empty()})
         setups.edited(before, after, result["ghosts"])
     tracks = [t for t in result["tracks"] if msg["hidden"] or not t.get("hidden")]
-    connection.send_result(msg["id"], {"tracks": tracks, "at": result["at"], "kept": kept, "problem": result["problem"]})
+    answer = {"tracks": tracks, "at": result["at"], "kept": kept, "problem": result["problem"]}
+    connection.send_result(msg["id"], answer)
 
 
 @websocket_api.websocket_command(
@@ -392,6 +433,7 @@ async def ws_edit(hass: HomeAssistant, connection, msg) -> None:
         vol.Optional("kind", default="playlist"): vol.In(_LISTS),
         vol.Optional("meta", default=""): str,
         vol.Optional("name", default=""): str,
+        vol.Optional("list", default=""): str,
     }
 )
 @websocket_api.async_response
@@ -407,31 +449,62 @@ async def ws_list(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
         return
     user, preset, action = connection.user, msg["preset_id"], msg["action"]
+    key = msg["list"] or preset
     if action != "get" and not setups.can_edit(user):
         connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Only administrators can change the buttons.")
         return
-    memo = setups.memo(user.id, preset) or capture.new_memo()
+    memo = setups.memo(user.id, key) or capture.new_memo()
     what = None
     if action == "undo":
         what = lists.empty()
     elif action == "live" and not memo["live"]:
         if await _run(hass, connection, msg, capture.readable, msg["kind"], preset, msg["meta"]) is None:
             return
-        what = {"live": True, "copy": None, "failed": None}
+        what = {"live": True, "copy": None}
     elif action == "local" and memo["live"]:
-        what = {"live": False, "failed": None}
-        if not memo["copy"]:  # there is one when the original can't be read just now
-            args = (msg["kind"], preset, msg["meta"], msg["name"])
-            if (made := await _run(hass, connection, msg, capture.freeze, *args)) is None:
-                return
-            what |= made
-            if not setups.memo(user.id, preset) and (order := setups.old_order(preset)):
-                what |= lists.from_order([capture.track_key(t["uri"]) for t in made["last"]], order)
+        args = (msg["kind"], preset, msg["meta"], msg["name"])
+        if (made := await _run(hass, connection, msg, capture.freeze, *args)) is None:
+            return
+        what = {"live": False, **made}
+        if not setups.memo(user.id, key) and (order := setups.old_order(preset)):
+            what |= lists.from_order([capture.track_key(t["uri"]) for t in made["last"]], order)
     if what:
-        async_remove_playlists(hass, msg["entity_id"], setups.remember(user.id, preset, **what))
-        memo = setups.memo(user.id, preset)
-    changed = any(memo[k] for k in lists.empty()) or not setups.memo(user.id, preset) and bool(setups.old_order(preset))
+        async_remove_playlists(hass, msg["entity_id"], setups.remember(user.id, key, **what))
+        memo = setups.memo(user.id, key)
+    changed = any(memo[k] for k in lists.empty()) or not setups.memo(user.id, key) and bool(setups.old_order(preset))
     connection.send_result(msg["id"], {"live": memo["live"], "changed": changed})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "sonos_selector/draft",
+        **_ENTITY,
+        vol.Required("key"): str,
+        vol.Required("action"): vol.In(["keep", "forget"]),
+        vol.Optional("button", default=""): str,
+    }
+)
+@callback
+def ws_draft(hass: HomeAssistant, connection, msg) -> None:
+    """Put a playlist without a button, and what was changed in it, on one. Or forget it.
+
+    Keep returns what the card stores on the button.
+    """
+    if not connection.user.permissions.check_entity(msg["entity_id"], POLICY_CONTROL):
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Unauthorized")
+        return
+    if (setups := hass.data.get(DOMAIN)) is None:
+        connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
+        return
+    if not setups.can_edit(connection.user):
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Only administrators can change the buttons.")
+    elif (playing := setups.draft(msg["entity_id"], msg["key"])) is None:
+        connection.send_error(msg["id"], "gone", "That playlist is no longer there.")
+    elif msg["action"] == "keep":
+        connection.send_result(msg["id"], setups.keep_draft(playing, connection.user.id, msg["button"]))
+    else:
+        async_remove_playlists(hass, msg["entity_id"], setups.forget_draft(playing))
+        connection.send_result(msg["id"])
 
 
 @websocket_api.websocket_command(
@@ -516,13 +589,22 @@ async def ws_about(hass: HomeAssistant, connection, msg) -> None:
         connection.send_result(msg["id"], result)
 
 
+def _about(playing: dict | None) -> dict | None:
+    """What the card needs to know about a draft."""
+    if not playing or not (draft := playing.get("draft")):
+        return None
+    about = {k: draft[k] for k in ("key", "kind", "id", "meta", "title", "own")}
+    return about | {"changed": any(draft[k] for k in lists.empty())}
+
+
 @websocket_api.websocket_command({vol.Required("type"): "sonos_selector/active", vol.Optional("buttons"): str, **_ENTITY})
 @websocket_api.async_response
 async def ws_active(hass: HomeAssistant, connection, msg) -> None:
     """Which button's music the speaker plays, and the version of the buttons.
 
     Started tells whether a button started something here at all. If it did but the queue is
-    another one now, id is None. Buttons is the speaker whose buttons the card shows, if another.
+    another one now, id is None. Draft is a playlist without a button that plays, and left one that
+    was changed and doesn't play any more. Buttons is the speaker whose buttons the card shows, if another.
     """
     entity_id = msg["entity_id"]
     if not connection.user.permissions.check_entity(entity_id, POLICY_READ):
@@ -532,14 +614,20 @@ async def ws_active(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], "not_loaded", "Sonos Selector isn't running.")
         return
     setup = setups.current(msg.get("buttons", entity_id), connection.user.id)
-    result = {"id": None, "button": None, "title": "", "started": False, "v": setup["v"] if setup else None, "groups": setups.groups, "choices": setups.choices}
+    result = {"id": None, "button": None, "title": "", "started": False, "draft": None, "left": None, "v": setup["v"] if setup else None, "groups": setups.groups, "choices": setups.choices}
     if started := setups.all_playing(entity_id):
         result["started"] = True
         try:
-            now = await hass.async_add_executor_job(capture.fingerprint, _speaker_ip(hass, entity_id))
+            async with setups.editing:  # not halfway a change
+                now = await hass.async_add_executor_job(capture.fingerprint, _speaker_ip(hass, entity_id))
             # In a group, the button may have been tapped while another speaker was chosen.
             if playing := next((p for p in started if p["print"] == now), None):
                 result |= {"id": playing["id"], "button": playing["button"], "title": playing.get("title", "")}
+            if setups.can_edit(connection.user):
+                result["draft"] = _about(playing)
+                here = setups.playing(entity_id)
+                if here and here["print"] and here["print"] != now and (left := _about(here)) and left["changed"]:
+                    result["left"] = left
         except Exception as err:  # noqa: BLE001 - speaker is off or busy
             _LOGGER.debug("Can't tell what %s plays: %r", entity_id, err)
     connection.send_result(msg["id"], result)
@@ -597,6 +685,7 @@ def ws_watch(hass: HomeAssistant, connection, msg) -> None:
             "shared": setups.shared,
             "can_edit": setups.can_edit(connection.user),
             "played": setups.played,
+            "jobs": setups.jobs(connection.user.id),
         }
         if now != sent:
             sent = now

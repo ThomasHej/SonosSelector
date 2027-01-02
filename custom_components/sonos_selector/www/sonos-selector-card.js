@@ -516,6 +516,15 @@ class SonosSelectorCard extends HTMLElement {
   _told(w, e) {
     const last = w.last, i = this._info;
     w.last = e;
+    if (JSON.stringify(e.jobs || {}) !== JSON.stringify(this._jobs || {})) {
+      this._jobs = e.jobs || {};
+      const d = this._dialog;
+      if (d?.view === "copying" && !d.done) {
+        const job = this._jobs[d.key];
+        if (job) d.job = job; else if (d.job) this._copied(d);
+        this._render();
+      } else this._redraw();
+    }
     if (JSON.stringify(e.choices) !== JSON.stringify(this._groups || [])) { this._groups = e.choices; this._redraw(); }
     if (i && !this._unsaved && !this._dirty && ((e.v ?? null) !== this._data.v || e.shared !== i.shared || e.can_edit !== i.can_edit)) this._loadPresets();
     if (last && last.played !== e.played) { this._played = e.played; this._refreshActive(); if (this._dialog?.view === "queue" && this._dialog.tracks && !this._dialog.busyEdit) this._loadQueue(); }
@@ -666,7 +675,10 @@ class SonosSelectorCard extends HTMLElement {
     });
   }
   // Plays what is on a button. It counts as starting until Home Assistant says the new music plays.
-  async _play(p, slot) {
+  async _play(p, slot, sure = false) {
+    if (slot && this._jobs?.[p.list || p.id]) { this._showCopying(p, slot); return; }
+    const lose = this._unsavedList || this._active?.left;
+    if (lose && !sure) { this._dialog = { view: "unsaved", why: "play", draft: lose, then: [p, slot] }; this._render(); return; }
     if (this._moving) await this._moving.done; // first the group, then its music
     const kind = kindOf(p);
     this._endStart();
@@ -678,8 +690,13 @@ class SonosSelectorCard extends HTMLElement {
     this._render();
     try {
       if (kind) {
-        const r = await this._ws("play", { kind, button: slot, title: slot ? "" : p.title, name: p.title || "", preset_id: p.id, meta: p.meta || "", shuffle: p.shuffle !== false, repeat: p.repeat !== false });
-        if (s === this._start) this._note = { unreachable: `The original of “${p.title}” can't be read right now, so you hear it as it was the last time.`, gone: `The original of “${p.title}” is gone. The button now uses a local list with the latest known contents.` }[r?.original] || null;
+        const r = await this._ws("play", { kind, button: slot, title: slot ? "" : p.title, name: p.title || "", preset_id: p.id, list: p.list || "", meta: p.meta || "", shuffle: p.shuffle !== false, repeat: p.repeat !== false });
+        if (r?.original === "missing") { // nothing plays until there is a copy
+          if (s === this._start) this._endStart();
+          if (!this._dialog) this._showCopying(p, slot);
+          return;
+        }
+        if (s === this._start && r?.original === "gone") this._note = `The original of “${p.title}” is gone. The button now uses a local list with the latest known contents.`;
         if (this._note) this._redraw();
       } else await this._hass.callService("media_player", "play_media", {
         entity_id: this._player, media_content_id: p.id, media_content_type: p.type,
@@ -704,6 +721,63 @@ class SonosSelectorCard extends HTMLElement {
       this._redraw();
     }, 20000)];
     this._checkStart();
+  }
+  // A playlist that was changed and isn't on a button: starting something else would lose it.
+  get _unsavedList() { const x = this._active?.draft; return x?.changed ? x : null; }
+  _unsavedHtml() {
+    const d = this._dialog, name = `<b>${esc(d.draft.title || "The playlist")}</b>`;
+    return `<div class="sec"><div>${{ play: `You have changed ${name}, and it isn't on a button. If you play something else, your changes are lost.`,
+      leave: `${name} is only saved temporarily. To keep your changes, put it on a button.`,
+      left: `Something else was started on the speaker. Your changed version of ${name} isn't on a button, and will be lost.` }[d.why]}</div>
+      ${d.error ? `<div class="err">${esc(d.error)}</div>` : ""}</div>`;
+  }
+  _unsavedFoot() {
+    const d = this._dialog, link = (id, text, red) => `<button class="lk ${red ? "red" : ""}" id="${id}">${text}</button>`;
+    return `<div class="df form"><div class="lks">${link("uput", "Put on a button")}${d.why === "play" ? link("ugo", "Play anyway", true) + link("uno", "Cancel") : d.why === "left" ? link("uforget", "Don't keep", true) : link("uno", "Not now")}</div></div>`;
+  }
+  async _forgetDraft() {
+    const d = this._dialog;
+    try { await this._ws("draft", { key: d.draft.key, action: "forget" }); } catch (_) {} // gone already
+    if (this._dialog === d) this._closeDialog();
+    this._refreshActive();
+  }
+  // The button for it has been chosen: name and picture, as for everything else.
+  async _openDraft(draft, from) {
+    const d = this._dialog;
+    const f = (d.form = { kind: draft.kind, from, pick: true, draft, loading: true, name: draft.title, showname: true, shuffle: !draft.changed, repeat: true, gfx: true,
+      data: { title: draft.title, uri: draft.id, meta: draft.meta }, source: { kind: draft.kind, ref: draft.id, meta: draft.meta } });
+    d.view = "form";
+    this._render();
+    try {
+      const x = draft.kind === "link" ? await this._formWs(f, "preview", { kind: "link", ref: draft.id }) : await this._formWs(f, "picture", { kind: draft.kind, ref: draft.id, meta: draft.meta });
+      f.orig = f.img = x.image; f.arts = x.arts;
+      if (x.title) { f.name = f.data.title = x.title; f.data.sub = x.sub; }
+    } catch (_) {} // then without a picture
+    f.loading = false;
+    if (this._dialog === d && d.form === f) this._render();
+  }
+
+  // ---- the original is gone: its local copy is being made ----
+  _showCopying(p, slot) {
+    const key = p.list || p.id;
+    this._dialog = { view: "copying", p, play: slot, key, job: this._jobs?.[key] || null };
+    this._render();
+  }
+  async _copied(d) {
+    let live = true;
+    try { live = (await this._ws("list", { preset_id: d.p.id, list: d.p.list || "", kind: d.p.kind, meta: d.p.meta || "" })).live; } catch (_) {}
+    d.done = live ? "failed" : "ok";
+    if (this._dialog === d) this._render();
+  }
+  _copyingHtml() {
+    const d = this._dialog, j = d.job, pct = d.done ? 100 : j ? Math.round((100 * j.done) / j.total) : 0, name = `<b>${esc(d.p.title)}</b>`;
+    if (d.done === "failed") return `<div class="sec"><div class="err">The local copy of ${name} couldn't be made. Tap the button to try again.</div></div>`;
+    const left = !j ? "" : j.left >= 90 ? `about ${Math.round(j.left / 60)} minutes left` : j.left > 50 ? "about a minute left" : j.left > 10 ? `about ${Math.ceil(j.left / 10) * 10} seconds left` : "almost done";
+    return `<div class="sec"><div>${d.done ? `${name} now uses a local list with the last known contents. If the original comes back, you can turn on “Use live playlist” again in Edit Options.`
+      : `The original of ${name} can't be found. A local copy of the last known contents is being made. You can close this; the button works again when it is done.`}</div>
+      <div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>
+      <div class="hint">${d.done ? "Done" : j ? `${j.done} of ${j.total} tracks, ${left}` : "Starting…"}</div>
+      <div class="btns">${d.done ? `<button class="b pri" id="cplay">Play</button>` : ""}<button class="b" id="cclose">Close</button></div></div>`;
   }
   get _source() { const a = this._state?.attributes; return [a?.media_content_id, a?.media_channel].join("|"); }
   // Changing the music, Home Assistant first still reports the old one as playing, then usually
@@ -740,6 +814,20 @@ class SonosSelectorCard extends HTMLElement {
     this._active = r;
     if (r.choices) this._groups = r.choices;
     if (!this._dialog && !this._drag && !this._pressing) this._render();
+    this._checkLeft();
+  }
+  // Something else was started, not with this card, while a changed playlist had no button. Ask once.
+  _checkLeft() {
+    const x = this._active?.left;
+    if (!x || this._leftKey === x.key || this._config.button) return;
+    clearTimeout(this._leftT);
+    this._leftT = setTimeout(async () => { // not while the music is changing
+      await this._refreshActive();
+      if (this._active?.left?.key !== x.key || this._dialog || this._menu || this._start || this._moving || this._drag || this._pressing || document.hidden || !this.isConnected) return;
+      this._leftKey = x.key;
+      this._dialog = { view: "unsaved", why: "left", draft: x };
+      this._render();
+    }, 3000);
   }
   // The one button whose music plays now, or continues when play is pressed.
   _activeButton() {
@@ -785,7 +873,12 @@ class SonosSelectorCard extends HTMLElement {
     e.stopImmediatePropagation();
     (all[e.shiftKey ? all.length - 1 : 0] || top).focus();
   }
-  _closeDialog() { this._dialog = null; this._render(); }
+  _closeDialog() {
+    const x = this._dialog?.view === "queue" && this._unsavedList, tell = x && this._toldKey !== x.key; // once for each playlist
+    if (tell) this._toldKey = x.key;
+    this._dialog = tell ? { view: "unsaved", why: "leave", draft: x } : null;
+    this._render();
+  }
   // These show what plays now, so they are redrawn while open.
   get _liveDialog() { return ["group", "cover", "queue"].includes(this._dialog?.view); }
 
@@ -995,7 +1088,7 @@ class SonosSelectorCard extends HTMLElement {
   async _editQueue(action, i, to) {
     const d = this._dialog, cur = this._curTrack(), t = d.tracks?.[i];
     if (!t || d.busyEdit) return;
-    d.menu = null; d.error = null;
+    d.menu = null; d.error = d.hint = null;
     const list = d.tracks.slice(), playing = list[cur];
     list.splice(i, 1);
     if (action === "hide" || action === "unhide") list.splice(i, 0, { ...t, hidden: action === "hide" });
@@ -1012,6 +1105,8 @@ class SonosSelectorCard extends HTMLElement {
     this._aheadKey = null; // another track may be the next one
     if (this._dialog !== d) return;
     if (r?.problem) d.error = r.problem;
+    else if (r && !r.kept && ["delete", "hide", "unhide"].includes(action)) d.hint = "This only counts until the playlist is started again.";
+    this._refreshActive(); // it may be unsaved now
     if (!r || r.tracks.length !== list.length || r.tracks.some((x, k) => x.uri !== list[k].uri || !x.hidden !== !list[k].hidden)) await this._loadQueue();
     else this._redraw();
   }
@@ -1120,7 +1215,7 @@ class SonosSelectorCard extends HTMLElement {
   _queueHtml() {
     const d = this._dialog, cur = d.tracks ? this._curTrack() : -1;
     let no = 0;
-    return `${d.error ? `<div class="msg err">${esc(d.error)}</div>` : ""}${!d.tracks ? (d.error ? "" : `<div class="sec"><div class="bar"></div></div>`)
+    return `${d.error ? `<div class="msg err">${esc(d.error)}</div>` : ""}${d.hint ? `<div class="msg" role="status">${esc(d.hint)}</div>` : ""}${!d.tracks ? (d.error ? "" : `<div class="sec"><div class="bar"></div></div>`)
       : !d.tracks.length ? `<div class="msg">The queue is empty.</div>`
       : `<div class="trl">${d.tracks.map((t, i) => `<div class="trw"><button class="tr ${i === cur ? "cur" : ""} ${t.hidden ? "hid" : ""}" data-tr="${i}" ${d.want === null ? "" : "disabled"} ${i === cur ? 'aria-current="true"' : ""} ${t.hidden ? 'aria-disabled="true"' : ""}>
         <span class="no">${t.hidden ? `<i role="img" aria-label="Hidden"></i>` : ++no}</span><span class="th">${icon(ICONS.music, 20)}${this._thumbs?.[t.uri] ? `<img src="${esc(this._thumbs[t.uri])}" alt="">` : ""}</span>
@@ -1379,6 +1474,7 @@ class SonosSelectorCard extends HTMLElement {
   // Also used for library picks: ref is then the favorite, playlist or link.
   async _openCapture(kind, ref = "", from = "menu") {
     const d = this._dialog, a = this._state.attributes;
+    if (kind === "playlist" && !ref && this._active?.draft) { await this._openDraft(this._active.draft, from); return; } // with its original and changes
     const f = (d.form = { kind, from, pick: !!ref, loading: true, name: "", showname: true, shuffle: true, repeat: true, gfx: true });
     d.view = "form";
     this._render();
@@ -1396,7 +1492,7 @@ class SonosSelectorCard extends HTMLElement {
     if (this._dialog === d && d.form === f) this._render();
   }
   // Whether the button follows the original playlist, and the changes made to it.
-  _listWs(f, action) { return this._ws("list", { action, preset_id: f.source.ref, kind: f.source.kind, meta: f.source.meta, name: f.name.trim() }); }
+  _listWs(f, action) { return this._ws("list", { action, preset_id: f.source.ref, list: f.key || "", kind: f.source.kind, meta: f.source.meta, name: f.name.trim() }); }
   async _undoChanges() {
     const d = this._dialog, f = d.form;
     f.busyUndo = true; f.error = null;
@@ -1407,12 +1503,14 @@ class SonosSelectorCard extends HTMLElement {
   }
   async _openEdit() {
     const d = this._dialog, p = this._p(d.slot), kind = kindOf(p);
+    if (this._jobs?.[p.list || p.id]) { this._showCopying(p, d.slot); return; }
     const f = (d.form = { edit: true, from: "menu", kind, id: p.id, name: p.title, img: p.img, orig: p.orig || p.img, sub: p.sub,
       shuffle: p.shuffle !== false, repeat: p.repeat !== false, gfx: p.gfx !== false, showname: p.showname !== false,
       source: { kind, ref: p.id, meta: p.meta || "" } });
     d.view = "form";
     if (isList(kind, p.id)) {
-      f.own = !!p.own;
+      f.own = !!p.own || (kind === "playlist" && p.id.startsWith("HA: ")); // ours, so nobody else changes it
+      f.key = p.list;
       this._listWs(f, "get").then((x) => { // without that part until it is known
         f.list = x; f.live = x.live && !f.own;
         if (this._dialog === d && d.form === f && !f.saving) this._render();
@@ -1449,9 +1547,23 @@ class SonosSelectorCard extends HTMLElement {
     }
     if (f.edit) { await this._choose(d, { ...this._p(d.slot), ...f.upgrade, title, img: f.img, orig, gfx: f.gfx, showname: f.showname, ...play }); return; }
     if (f.pick || f.kind !== "playlist") {
+      if (f.draft) {
+        f.saving = true; f.error = null;
+        this._render();
+        try {
+          const k = await this._ws("draft", { key: f.draft.key, action: "keep", button: d.slot });
+          f.keep = { kind: k.kind, id: k.id, meta: k.meta, list: k.list, ...(k.own ? { own: true } : {}) };
+        } catch (e) { f.error = e.message || String(e); }
+        f.saving = false;
+        if (f.keep && this._active) this._active = { ...this._active, draft: null, left: null };
+        if (this._dialog !== d) return;
+        if (f.error) { this._render(); return; }
+      }
       const x = f.data, cls = x.cls || { radio: "radio", track: "track", input: "radio" }[f.kind] || (/album/i.test(x.sub) ? "album" : "playlist");
       await this._choose(d, { ...(f.kind ? { kind: f.kind, meta: x.meta || "" } : {}), id: x.uri, type: x.type || "music", title, name: x.title,
-        cls, sub: f.kind === "track" ? x.sub || "" : "", img: f.img, orig, gfx: f.gfx, showname: f.showname, ...play });
+        cls, sub: f.kind === "track" ? x.sub || "" : "", img: f.img, orig, gfx: f.gfx, showname: f.showname, ...play, ...f.keep });
+      if (f.keep) this._refreshActive();
+      if (d.then) this._play(...d.then, true);
       return;
     }
     f.saving = true; f.error = null;
@@ -1689,7 +1801,7 @@ class SonosSelectorCard extends HTMLElement {
     const moving = this._arranging, active = this._activeButton(), start = this._start, pressed = !start && this._pressed;
     const btns = this._buttons.map(({ p, ...b }) => {
       const css = Object.entries(pos(b)).map(([k, v]) => `${k}:${v}`).join(";"), name = p ? p.title : "Empty button";
-      return `<div class="slot ${this._look(p, b)} ${active?.id === b.id ? "active" : ""} ${start?.slot === b.id ? "wait" : ""}" data-i="${b.id}" style="${css}"
+      return `<div class="slot ${this._look(p, b)} ${active?.id === b.id ? "active" : ""} ${start?.slot === b.id ? "wait" : ""} ${p && this._jobs?.[p.list || p.id] && !moving ? "copying" : ""}" data-i="${b.id}" style="${css}"
         role="button" tabindex="0" aria-label="${esc(moving ? `${name}, column ${b.x + 1}, row ${b.y + 1}, ${b.w} by ${b.h}` : name)}" title="${p || moving ? "" : "Hold to set"}">
         ${this._face(p, b)}${active?.id === b.id ? `<div class="fr"></div><div class="now" title="${playing ? "Playing" : "Paused"}">${playing ? BARS : icon(ICONS.pause, 24)}</div>` : ""}${moving && p ? `<button class="rm" title="Delete" aria-label="Delete ${esc(name)}">✕</button>` : ""}${moving ? `<div class="rz">${icon(ICONS.resize, 18)}</div>` : ""}
       </div>`;
@@ -1932,6 +2044,8 @@ class SonosSelectorCard extends HTMLElement {
         .np .about .sk, .np .about .ln { display: none; }
         .np .sk { height: 32px; margin-top: auto; display: flex; align-items: center; }
         .np .ln { height: 40px; margin-bottom: -6px; display: flex; align-items: center; justify-content: center; }
+        .cnt.red { color: var(--error-color, #db4437); }
+        .slot.copying > * { opacity: .35; filter: grayscale(1); }
         .np .cnt { min-width: 48px; gap: 5px; padding: 0 4px; height: 40px; font-size: .95em; font-variant-numeric: tabular-nums; }
         .ctl { display: flex; align-items: center; gap: 6px; margin: 8px 0 14px; padding: 0 4px; }
         .ctl button { border: none; border-radius: 50%; cursor: pointer; flex: none; padding: 0; display: flex; align-items: center; justify-content: center;
@@ -2036,7 +2150,7 @@ class SonosSelectorCard extends HTMLElement {
           <div class="tt ${radio && !skip ? "about" : ""}">${live ? `<div class="l1">${esc(title)}</div><div class="l2">${esc(artist)}</div>` : ""}
           <div class="sk">${live ? this._seekHtml() : ""}</div>
           <div class="ln">${skip ? `<button class="ib" id="pv" title="Previous track" aria-label="Previous track">${icon(ICONS.prev, 26)}</button>
-              ${inQueue ? `<button class="cnt" id="queue" title="Show all tracks" aria-label="Track ${at.queue_position} of ${at.queue_size}, show all">${at.queue_position}/${at.queue_size}${icon(ICONS.list, 18)}</button>` : ""}
+              ${inQueue ? `<button class="cnt ${this._unsavedList ? "red" : ""}" id="queue" title="Show all tracks${this._unsavedList ? " (not saved on a button)" : ""}" aria-label="Track ${at.queue_position} of ${at.queue_size}, show all${this._unsavedList ? ". Not saved on a button" : ""}">${at.queue_position}/${at.queue_size}${icon(ICONS.list, 18)}</button>` : ""}
               <button class="ib" id="nx" title="Next track" aria-label="Next track">${icon(ICONS.next, 26)}</button>` : ""}</div></div>
         </div>
         <div class="ctl">
@@ -2169,6 +2283,7 @@ class SonosSelectorCard extends HTMLElement {
   }
   // Below the scrolling part, so Save is always in view.
   _formFoot() {
+    if (this._dialog.view === "unsaved") return this._unsavedFoot();
     if (this._dialog.view === "group") {
       const { busy, error, ask, make } = this._dialog, off = busy || this._moving ? "disabled" : "";
       const link = (id, text, red, dis) => `<button class="lk ${red ? "red" : ""}" id="${id}" ${dis || ""}>${text}</button>`;
@@ -2234,18 +2349,18 @@ class SonosSelectorCard extends HTMLElement {
     }
     const d = this._dialog, p = this._p(d.slot), f = d.form;
     const title = d.view === "group" ? (!d.make.old ? "New group" : this._canEdit ? "Edit group" : this._label(d.make.old)) : d.view === "queue" ? `${this._track().from || "Queue"}${d.tracks ? ` (${d.tracks.filter((t) => !t.hidden).length})` : ""}` : d.view === "browse" ? d.stack[d.stack.length - 1]?.title || "More sources"
-      : d.view === "library" ? "Select from Library" : d.view === "search" ? "Search" : d.view === "services" ? "Music services" : d.view === "slot" || (d.view === "form" && ["search", "slot"].includes(f.from)) ? "Put on a button"
+      : d.view === "library" ? "Select from Library" : d.view === "search" ? "Search" : d.view === "services" ? "Music services" : d.view === "unsaved" ? "Playlist not saved" : d.view === "copying" ? "Making a local copy" : d.view === "slot" || (d.view === "form" && (f.draft || ["search", "slot"].includes(f.from))) ? "Put on a button"
       : d.view === "form" ? (f.edit ? "Edit Options" : f.pick ? "Select from Library" : { playlist: "Capture Playlist", track: "Capture Track", radio: "Capture Radio", input: "Capture Input" }[f.kind])
       : p ? p.title : "Empty button";
     return `<div class="ov" id="ov"><div class="dlg ${d.view === "search" ? "tall" : ""}" tabindex="-1" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <div class="dh">
-        ${["browse", "library", "slot", "services"].includes(d.view) || (d.view === "search" && d.slot) ? `<button class="b" id="back" aria-label="Back">${icon(ICONS.back, 18)}</button>` : ""}
+        ${(["browse", "library", "slot", "services"].includes(d.view) && !d.draft) || (d.view === "search" && d.slot) ? `<button class="b" id="back" aria-label="Back">${icon(ICONS.back, 18)}</button>` : ""}
         ${d.view === "menu" && p?.img ? `<img class="mini" src="${esc(p.img)}" alt="">` : ""}
         <div class="t">${esc(title)}</div>
         ${d.view === "search" && this._hass.user?.is_admin ? `<button class="b" id="services" title="Music services" aria-label="Music services">${icon(ICONS.cog, 18)}</button>` : ""}
         <button class="b" id="close" aria-label="Close">✕</button>
       </div>
-      <div class="dl">${d.view === "locked" ? `<div class="sec">Only administrators can change the buttons.</div>` : d.view === "group" ? this._groupHtml() : d.view === "queue" ? this._queueHtml() : d.view === "menu" ? this._menuHtml() : d.view === "form" ? this._formHtml() : d.view === "library" ? this._libraryHtml() : d.view === "search" ? this._searchHtml() : d.view === "slot" ? this._slotHtml() : d.view === "services" ? this._servicesHtml() : this._browseHtml()}</div>${this._formFoot()}
+      <div class="dl">${d.view === "locked" ? `<div class="sec">Only administrators can change the buttons.</div>` : d.view === "group" ? this._groupHtml() : d.view === "queue" ? this._queueHtml() : d.view === "menu" ? this._menuHtml() : d.view === "form" ? this._formHtml() : d.view === "library" ? this._libraryHtml() : d.view === "search" ? this._searchHtml() : d.view === "slot" ? this._slotHtml() : d.view === "unsaved" ? this._unsavedHtml() : d.view === "copying" ? this._copyingHtml() : d.view === "services" ? this._servicesHtml() : this._browseHtml()}</div>${this._formFoot()}
     </div>${this._trackMenuHtml()}</div>`;
   }
 
@@ -2431,7 +2546,7 @@ class SonosSelectorCard extends HTMLElement {
     on("services", () => this._openServices());
     r.querySelectorAll("[data-login]").forEach((el) => (el.onclick = () => this._login(el.dataset.login, el.dataset.s)));
     r.querySelectorAll("[data-ask]").forEach((el) => (el.onclick = () => { d.ask = el.dataset.ask || null; d.note = null; this._render(); }));
-    r.querySelectorAll("[data-to]").forEach((el) => (el.onclick = () => { d.slot = el.dataset.to; this._saveFound(d.item, "slot"); }));
+    r.querySelectorAll("[data-to]").forEach((el) => (el.onclick = () => { d.slot = el.dataset.to; if (d.draft) this._openDraft(d.draft, "slot"); else this._saveFound(d.item, "slot"); }));
     on("library", () => this._setView("library"));
     on("browse", () => this._setView("browse"));
     on("link", (e) => (d.link = e.target.value), "oninput");
@@ -2451,6 +2566,12 @@ class SonosSelectorCard extends HTMLElement {
     // capture / edit form
     on("lbl", (e) => { d.form.name = e.target.value; this._updatePreview(); r.getElementById("save").disabled = !d.form.name.trim() || !!d.form.saving || !!d.form.picking; }, "oninput");
     on("lbl", (e) => { if (e.key === "Enter") this._saveForm(); }, "onkeydown");
+    click("uput", () => { this._dialog = { view: "slot", slot: null, item: { title: d.draft.title || "the playlist" }, draft: d.draft, then: d.then }; this._render(); });
+    click("ugo", () => { this._dialog = null; this._play(...d.then, true); });
+    click("uno", () => this._closeDialog());
+    click("uforget", () => this._forgetDraft());
+    click("cclose", () => this._closeDialog());
+    click("cplay", () => { this._dialog = null; this._play(d.p, d.play); });
     click("undo", () => { d.form.askUndo = true; this._render(); });
     click("undo0", () => { d.form.askUndo = false; this._render(); });
     click("undo2", () => this._undoChanges());

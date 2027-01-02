@@ -83,8 +83,8 @@ window (or *Settings → Devices & services → Sonos Selector → Configure*). 
     Drag a track to another place: by its number, anywhere with a mouse, or after holding it a moment with a finger. The three dots give
     *Play*, *Play next*, *Hide track* and *Delete*. A hidden track stays in the list, in gray, and is passed over until you
     choose *Unhide track*. Hidden and deleted tracks are remembered for the button, and so is a dragged track when shuffle is
-    off. *Play next*, and dragging while shuffled, only count for now. The same goes for all changes to music that wasn't
-    started with one of your own buttons, or when you may not change the buttons. The playlist itself, on Spotify, YouSee
+    off. *Play next*, and dragging while shuffled, only count for now. So do all changes when you may not change the buttons,
+    or when somebody else started their own button. The playlist itself, on Spotify, YouSee
     Musik or Sonos, is never changed. The arrows skip back and forward.
     Radio shows the current song when the station sends it, otherwise the program and what it is about, if the radio service
     tells (DR LYD does). Tap the cover to read all of it.
@@ -102,9 +102,15 @@ along, and your own order, hidden and deleted tracks stay as you left them. In *
 - **Use live playlist** off keeps the playlist as it is now, as a local copy. A captured playlist is always local.
 - **Undo my changes** brings back the original order and all tracks.
 
-If the original can't be read, you hear it as it was the last time. If it still can't be read an hour later, the button
-switches to a local copy for good, and the card says so. The first time this takes Sonos half a second per track, so the music
-starts with a few and the others are added while it plays.
+If the original is gone, the button turns gray while a local copy of the last known contents is made, and a window shows how
+far it is. Sonos needs about a second per track. Then the button uses the local copy. You can turn *Use live playlist* on
+again at any time; if the original is back, your changes are applied to it.
+
+### Playlists that aren't on a button
+
+You can also change a playlist you found with a search, or started in the Sonos app. It is remembered, also after a restart,
+but only until something else is started. While it has changes that aren't on a button, the position (`3/10`) is red, and you
+are asked before something else plays. *Put on a button*, or *Capture Playlist* on a button, takes your changes along.
 
 Pictures are stored as small copies, so they keep working when Sonos is off.
 The integration (not your phone) talks to the speakers, so only Home Assistant needs to reach them.
