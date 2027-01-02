@@ -1980,7 +1980,7 @@ class SonosSelectorCard extends HTMLElement {
     if (this._dialog.view === "group") {
       const { busy, error, ask, make } = this._dialog, off = busy || this._moving ? "disabled" : "";
       const link = (id, text, red, dis) => `<button class="lk ${red ? "red" : ""}" id="${id}" ${dis || ""}>${text}</button>`;
-      const foot = (links) => `<div class="df form">${error ? `<div class="err">${esc(error)}</div>` : ""}${ask ? `<div>Are you sure you want to delete group ${esc(this._label(make.old))}? If all you want to do is to have speakers play different things (ungroup), just select one of the speakers, that will deactivate the group but keep it for later selection.</div>` : ""}<div class="lks">${links.join("")}</div></div>`;
+      const foot = (links) => `<div class="df form">${error ? `<div class="err">${esc(error)}</div>` : ""}${ask ? `<div>${this._isTemporary(make.old) ? "Deleting a temporary group will ungroup the speakers and remove it. If you want to keep the group, select Cancel and then Keep group." : `Are you sure you want to delete group ${esc(this._label(make.old))}? If all you want to do is to have speakers play different things (ungroup), just select one of the speakers, that will deactivate the group but keep it for later selection.`}</div>` : ""}<div class="lks">${links.join("")}</div></div>`;
       if (!this._canEdit) return foot([link("nogroup", "Back")]);
       if (ask) return foot([link("gdel", "Delete Group", true, off), link("gkeep", "Cancel")]);
       return foot([link("create", !make.old ? "Create" : this._isTemporary(make.old) ? "Keep group" : "Save", false, off), ...(make.old ? [link("gask", "Delete Group", true, off)] : []), link("nogroup", "Cancel")]);
