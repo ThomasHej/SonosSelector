@@ -100,7 +100,7 @@ A button with a playlist from Spotify, YouSee Musik or Sonos follows the origina
 along, and your own order, hidden and deleted tracks stay as you left them. In *Edit Options*:
 
 - **Use live playlist** off keeps the playlist as it is now, as a local copy. A captured playlist is always local.
-- **Undo my changes** brings back the original order and all tracks.
+- **Undo my changes** brings back the original order and all tracks. It says what you changed, and can't be undone itself.
 
 If the original is gone, the button turns gray while a local copy of the last known contents is made, and a window shows how
 far it is. Sonos needs about a second per track. Music on any speaker just goes on, and you can play whatever you like meanwhile. Then the button uses the local copy. You can turn *Use live playlist* on

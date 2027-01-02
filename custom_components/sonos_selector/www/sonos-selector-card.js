@@ -1498,6 +1498,11 @@ class SonosSelectorCard extends HTMLElement {
   }
   // Whether the button follows the original playlist, and the changes made to it.
   _listWs(f, action) { return this._ws("list", { action, preset_id: f.source.ref, list: f.key || "", kind: f.source.kind, meta: f.source.meta, name: f.name.trim() }); }
+  _changesText(x) {
+    const n = (k, what) => x[k] ? `${x[k]} ${x[k] === 1 ? "track" : "tracks"} ${what}` : "";
+    const text = [x.moved ? "order changed" : "", n("deleted", "deleted"), n("hidden", "hidden")].filter(Boolean).join(", ");
+    return text && text[0].toUpperCase() + text.slice(1);
+  }
   async _undoChanges() {
     const d = this._dialog, f = d.form;
     f.busyUndo = true; f.error = null;
@@ -2282,9 +2287,9 @@ class SonosSelectorCard extends HTMLElement {
       ${f.list ? `<div><label class="tog">Use live playlist<input type="checkbox" role="switch" id="live" aria-describedby="livetxt" ${f.live ? "checked" : ""} ${f.own || f.saving ? "disabled" : ""}></label>
         <div class="hint" id="livetxt">${f.own ? "This is a local list, so there is no original to follow. You can still reorder, hide and delete tracks."
           : "A live playlist adopts changes from its originator. You can still reorder, hide and delete tracks; your changes are kept locally. If the originator deletes the playlist, it automatically switches to a local list with the latest known contents."}</div>${f.live ? "" : this._missedHtml(f.list.missed)}
-        ${f.askUndo ? `<div class="undo">This brings back the tracks you deleted or hid, and the original order.</div><div class="lks"><button class="lk red" id="undo2" ${f.busyUndo ? "disabled" : ""}>Undo my changes</button><button class="lk" id="undo0" ${f.busyUndo ? "disabled" : ""}>Keep them</button></div>`
+        ${f.askUndo ? `<div class="undo"><b>${esc(this._changesText(f.list))}.</b> Undoing this brings back the original order and all tracks. It happens right away and can't be undone, also not with Cancel.</div><div class="lks"><button class="lk red" id="undo2" ${f.busyUndo ? "disabled" : ""}>Undo my changes</button><button class="lk" id="undo0" ${f.busyUndo ? "disabled" : ""}>Keep them</button></div>`
           : f.undone ? `<div class="undo" role="status">Your changes are undone. You hear it the next time you start the playlist.</div>`
-          : f.list.changed ? `<div class="lks"><button class="lk" id="undo" ${f.saving ? "disabled" : ""}>Undo my changes</button></div>` : ""}</div>` : ""}
+          : f.list.changed ? `<div class="lks"><button class="lk" id="undo" ${f.saving ? "disabled" : ""}>Undo my changes</button></div><div class="hint">(${esc(this._changesText(f.list))})</div>` : ""}</div>` : ""}
       </div>`;
   }
   // Below the scrolling part, so Save is always in view.

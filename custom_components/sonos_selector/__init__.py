@@ -471,8 +471,14 @@ async def ws_list(hass: HomeAssistant, connection, msg) -> None:
     if what:
         async_remove_playlists(hass, msg["entity_id"], setups.remember(user.id, key, **what))
         memo = setups.memo(user.id, key)
-    changed = any(memo[k] for k in lists.empty()) or not setups.memo(user.id, key) and bool(setups.old_order(preset))
-    connection.send_result(msg["id"], {"live": memo["live"], "changed": changed, "missed": memo.get("missed", [])})
+    keys = [capture.track_key(t["uri"]) for t in memo["last"]]
+    gone = lists.empty() | {"deleted": memo["deleted"]}  # a deleted track isn't a new order
+    moved = lists.arrange(keys, gone | {"moved": memo["moved"]}) != lists.arrange(keys, gone)
+    if not setups.memo(user.id, key) and setups.old_order(preset):  # from up to v0.47, not played since
+        moved = True
+    changes = {"moved": moved, "deleted": len(memo["deleted"]), "hidden": len(memo["hidden"])}
+    answer = {"live": memo["live"], "changed": any(changes.values()), "missed": memo.get("missed", []), **changes}
+    connection.send_result(msg["id"], answer)
 
 
 @websocket_api.websocket_command(
