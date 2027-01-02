@@ -50,6 +50,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ws_covers,
         ws_ahead,
         ws_jump,
+        ws_edit,
         ws_search,
         ws_about,
         ws_login,
@@ -216,17 +217,20 @@ async def ws_remove(hass: HomeAssistant, connection, msg) -> None:
 @websocket_api.async_response
 async def ws_play(hass: HomeAssistant, connection, msg) -> None:
     """Play a captured preset. Answers once music starts; the rest of a long queue is shuffled after that."""
-    args = (msg["kind"], msg["preset_id"], msg["meta"], msg["shuffle"], msg["repeat"])
+    setups = hass.data.get(DOMAIN)
+    order = setups.order(msg["preset_id"]) if setups and not msg["shuffle"] else None
+    args = (msg["kind"], msg["preset_id"], msg["meta"], msg["shuffle"], msg["repeat"], order)
     if (result := await _run(hass, connection, msg, capture.play, *args)) is None:
         return
-    _, shuffle_rest = result
-    playing = {"id": msg["preset_id"], "button": msg["button"], "title": msg["title"], "print": None}
+    uris, shuffle_rest = result
+    playing = {"id": msg["preset_id"], "button": msg["button"], "title": msg["title"], "print": None, "shuffle": msg["shuffle"]}
     try:
         ip = _speaker_ip(hass, msg["entity_id"])
         playing["print"] = await hass.async_add_executor_job(capture.fingerprint, ip)
     except Exception as err:  # noqa: BLE001 - the music plays; the button just isn't marked
         _LOGGER.warning("Can't tell what %s plays: %r", msg["entity_id"], err)
-    if setups := hass.data.get(DOMAIN):
+    if setups:
+        setups.started[msg["preset_id"]] = [capture.track_key(u) for u in uris]
         setups.set_playing(msg["entity_id"], playing)
     connection.send_result(msg["id"])
     if shuffle_rest:
@@ -285,6 +289,46 @@ async def ws_jump(hass: HomeAssistant, connection, msg) -> None:
     """Play a track of the queue."""
     if (result := await _run(hass, connection, msg, capture.jump, msg["index"], msg["uri"])) is not None:
         connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "sonos_selector/edit",
+        **_ENTITY,
+        vol.Required("action"): vol.In(["move", "next", "skip", "delete"]),
+        vol.Required("index"): vol.All(int, vol.Range(min=0)),
+        vol.Required("uri"): str,
+        vol.Optional("to", default=0): vol.All(int, vol.Range(min=0)),
+    }
+)
+@websocket_api.async_response
+async def ws_edit(hass: HomeAssistant, connection, msg) -> None:
+    """Move or delete a track of the queue.
+
+    A new place is kept for the next time when the playlist isn't shuffled. Play next, skip and
+    delete only count for now. The playlist itself is never changed.
+    """
+    setups = hass.data.get(DOMAIN)
+    if (before := await _run(hass, connection, msg, capture.fingerprint)) is None:
+        return
+    args = (msg["action"], msg["index"], msg["uri"], msg["to"])
+    if (result := await _run(hass, connection, msg, capture.edit, *args)) is None:
+        return
+    kept = False
+    if setups:
+        after = before
+        if msg["action"] == "delete":
+            try:
+                after = await hass.async_add_executor_job(capture.fingerprint, _speaker_ip(hass, msg["entity_id"]))
+            except Exception as err:  # noqa: BLE001 - the button just isn't marked any more
+                _LOGGER.debug("Can't tell what %s plays: %r", msg["entity_id"], err)
+        playing = next((p for p in setups.all_playing(msg["entity_id"]) if p["print"] == before), None)
+        if msg["action"] == "move" and playing and not playing.get("shuffle", True) and setups.can_edit(connection.user):
+            order = setups.order(playing["id"]) or setups.started.get(playing["id"]) or result["before"]
+            setups.set_order(playing["id"], capture.move_in(order, result["after"], result["at"]))
+            kept = True
+        setups.edited(before, after)
+    connection.send_result(msg["id"], {"tracks": result["tracks"], "at": result["at"], "kept": kept})
 
 
 @websocket_api.websocket_command(

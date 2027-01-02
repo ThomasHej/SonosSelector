@@ -79,7 +79,11 @@ window (or *Settings → Devices & services → Sonos Selector → Configure*). 
   - The title, and the room. Tap the room to choose another speaker or group.
   - What is playing: the playlist or station, cover, title and artist. Tap the cover to see it large. The small slider below
     the names follows the track; drag it to move in the track.
-    Tap the position in the queue (`3/10`) for the whole list, and tap a track there to play it. The arrows skip back and forward.
+    Tap the position in the queue (`3/10`) for the whole list, and tap a track there to play it.
+    Drag a track to another place: by its number, anywhere with a mouse, or after holding it a moment with a finger. The three dots give
+    *Play*, *Play next*, *Skip* (moves it to just before the track that plays) and *Delete*. With shuffle on this only counts until the playlist is
+    started again. With shuffle off, a dragged track keeps its new place, for everyone; the other three only count for now.
+    The playlist itself, on Spotify, YouSee Musik or Sonos, is never changed. The arrows skip back and forward.
     Radio shows the current song when the station sends it, otherwise the program and what it is about, if the radio service
     tells (DR LYD does). Tap the cover to read all of it.
   - Play/pause and volume. The icon shows the state: a yellow play icon while playing, a blue pause icon when paused. After a

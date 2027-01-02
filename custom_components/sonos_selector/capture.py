@@ -11,6 +11,7 @@ import io
 import random
 import re
 import threading
+import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 from uuid import uuid4
@@ -31,6 +32,7 @@ HEAD_START = 10  # tracks to shuffle before the music starts; about 30 ms each
 # Which play request is the latest per speaker, so an older one stops shuffling the queue.
 _latest: dict[str, int] = defaultdict(int)
 _locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
+_shuffling: dict[str, int] = {}  # the play request whose queue is still being shuffled
 
 
 def _fetch(base: str, uri: str | None):
@@ -415,14 +417,14 @@ def _uri(item) -> str:
 
 
 def _move(c, source: int, target: int) -> None:
-    """Move one queue track (0-based) up to an earlier place."""
+    """Move one queue track (0-based) to another place. Target is where it ends up."""
     if source != target:
         c.avTransport.ReorderTracksInQueue(
             [
                 ("InstanceID", 0),
                 ("StartingIndex", source + 1),
                 ("NumberOfTracks", 1),
-                ("InsertBefore", target + 1),
+                ("InsertBefore", target + 1 + (target > source)),  # counted before the move
                 ("UpdateID", 0),
             ]
         )
@@ -430,11 +432,53 @@ def _move(c, source: int, target: int) -> None:
 
 def _shuffle_rest(c, token: int, size: int) -> None:
     """Shuffle the queue behind the head start, unless something else took over the queue."""
-    for i in range(HEAD_START, size - 1):
-        with _locks[c.uid]:
-            if _latest[c.uid] != token or (i % 5 == 0 and c.queue_size != size):
-                return
-            _move(c, random.randrange(i, size), i)
+    try:
+        for i in range(HEAD_START, size - 1):
+            with _locks[c.uid]:
+                if _latest[c.uid] != token or (i % 5 == 0 and c.queue_size != size):
+                    return
+                _move(c, random.randrange(i, size), i)
+    finally:
+        if _shuffling.get(c.uid) == token:
+            del _shuffling[c.uid]
+
+
+def wanted(keys: list[str], order: list[str]) -> list[int]:
+    """Which track (index in keys) comes where, to follow a saved order.
+
+    Tracks that are gone are skipped. New ones come after the track they follow in the playlist.
+    """
+    places = defaultdict(list)
+    for i, key in enumerate(keys):
+        places[key].append(i)
+    result = [places[key].pop(0) for key in order if places.get(key)]
+    for i in sorted(i for rest in places.values() for i in rest):
+        result.insert(result.index(i - 1) + 1 if i else 0, i)
+    return result
+
+
+def _arrange(c, keys: list[str], order: list[str]) -> list[int]:
+    """Put the queue in a saved order with as few moves as possible. Returns wanted()."""
+    target = wanted(keys, order)
+    # The longest row of tracks that already follow each other can stay where it is.
+    best: list[tuple[int, int]] = []  # length and previous place, for each place
+    for p, i in enumerate(target):
+        length, prev = max(((best[q][0], q) for q in range(p) if target[q] < i), default=(0, -1))
+        best.append((length + 1, prev))
+    stay, p = set(), max(range(len(best)), key=lambda q: best[q][0], default=-1)
+    while p >= 0:
+        stay.add(target[p])
+        p = best[p][1]
+    now = list(range(len(keys)))
+    for p, i in enumerate(target):
+        if i in stay:
+            continue
+        source = now.index(i)
+        now.pop(source)
+        place = now.index(target[p - 1]) + 1 if p else 0
+        now.insert(place, i)
+        _move(c, source, place)
+    return target
 
 
 def _add_uri(c, uri: str, meta: str) -> None:
@@ -449,8 +493,10 @@ def _add_uri(c, uri: str, meta: str) -> None:
     )
 
 
-def play(ip: str, kind: str, ref: str, meta: str, shuffle: bool, repeat: bool):
+def play(ip: str, kind: str, ref: str, meta: str, shuffle: bool, repeat: bool, order: list[str] | None = None):
     """Play a preset. Returns (track uris, function that shuffles the rest or None).
+
+    Order: the tracks as somebody arranged them (see move_in), when it isn't shuffled.
 
     Kinds: playlist (saved Sonos playlist, ref is its title), container (album or playlist of
     a music service), link (Spotify link), track, and radio/input (played without a queue).
@@ -474,6 +520,7 @@ def play(ip: str, kind: str, ref: str, meta: str, shuffle: bool, repeat: bool):
     with _locks[c.uid]:
         _latest[c.uid] += 1
         token = _latest[c.uid]
+        _shuffling.pop(c.uid, None)
         if kind in ("radio", "input"):
             c.play_uri(ref, meta)
             return [ref], None
@@ -490,8 +537,15 @@ def play(ip: str, kind: str, ref: str, meta: str, shuffle: bool, repeat: bool):
                     _move(c, random.randrange(i, size), i)
             except Exception:  # noqa: BLE001 - use Sonos' own shuffle instead
                 mode = "SHUFFLE" if repeat else "SHUFFLE_NOREPEAT"
+        elif order:
+            try:
+                uris = [uris[i] for i in _arrange(c, [track_key(u) for u in uris], order)]
+            except Exception:  # noqa: BLE001 - then in the playlist's own order
+                uris = [_uri(t) for t in _queue(c)]
         _start(c, mode)
-    more = shuffle and not mode.startswith("SHUFFLE") and size - 1 > HEAD_START
+        more = shuffle and not mode.startswith("SHUFFLE") and size - 1 > HEAD_START
+        if more:
+            _shuffling[c.uid] = token
     return uris, partial(_shuffle_rest, c, token, size) if more else None
 
 
@@ -499,10 +553,80 @@ def queue(ip: str) -> list[dict]:
     """The tracks in the queue."""
     c = _coordinator(ip)
     with _locks[c.uid]:  # not while tracks are being moved
-        return [
-            {"title": t.title or "", "artist": getattr(t, "creator", "") or "", "uri": _uri(t)}
-            for t in _queue(c)
-        ]
+        return _listed(_queue(c))
+
+
+def _listed(tracks: list) -> list[dict]:
+    return [{"title": t.title or "", "artist": getattr(t, "creator", "") or "", "uri": _uri(t)} for t in tracks]
+
+
+def _nearest(items: list[str], item: str, index: int) -> int | None:
+    """Where this is in the list, closest to the index."""
+    return min((i for i, x in enumerate(items) if x == item), key=lambda i: abs(i - index), default=None)
+
+
+def move_in(order: list[str], tracks: list[str], at: int) -> list[str]:
+    """The order, with the track that is now at this place in the queue moved there as well.
+
+    The queue may have been changed for this time only, so the track is put behind the one it
+    follows now.
+    """
+    key = tracks[at]
+    if (source := _nearest(order, key, at)) is None:
+        return order
+    rest = order[:source] + order[source + 1 :]
+    for before in reversed(range(at)):
+        if (place := _nearest(rest, tracks[before], before)) is not None:
+            return [*rest[: place + 1], key, *rest[place + 1 :]]
+    return [key, *rest]
+
+
+def edit(ip: str, action: str, index: int, uri: str, to: int = 0) -> dict:
+    """Change the queue. Returns its tracks, their keys, and where the track is now.
+
+    move: to this place. next: right after the track that plays. skip: just before it, so it is
+    passed over. delete: out of the queue. The music goes on in all cases.
+    """
+    c = _coordinator(ip)
+    for _ in range(300):  # a track that is moved now would be shuffled away again
+        if c.uid not in _shuffling:
+            break
+        time.sleep(0.1)
+    with _locks[c.uid]:
+        uris = [_uri(t) for t in _queue(c)]
+        at = _nearest(uris, uri, index)
+        if at is None:
+            raise ValueError("That track is no longer in the queue.")
+        before = [track_key(u) for u in uris]
+        if action != "delete" and c.play_mode.startswith("SHUFFLE"):
+            raise ValueError("Shuffle is on in the Sonos app. Turn it off there to change the order.")
+        now = -1
+        if (_media_uri(c)).startswith("x-rincon-queue:"):
+            now = int(c.avTransport.GetPositionInfo([("InstanceID", 0), ("Channel", "Master")])["Track"]) - 1
+        if action == "delete":
+            if at == now and len(uris) > 1 and c.get_current_transport_info()["current_transport_state"] == "PLAYING":
+                try:
+                    c.next()
+                except Exception:  # noqa: BLE001 - it is the last one
+                    pass
+            c.remove_from_queue(at)
+        else:
+            if action == "move":
+                to = max(0, min(to, len(uris) - 1))
+            elif now < 0:
+                raise ValueError("The queue isn't playing.")
+            elif at == now:
+                to = at
+            else:  # the track that plays moves up one when this one was above it
+                to = now - (at < now) + (action == "next")
+            _move(c, at, to)
+            at = to
+        tracks = _queue(c)
+    return {"tracks": _listed(tracks), "at": at, "before": before, "after": [track_key(_uri(t)) for t in tracks]}
+
+
+def _media_uri(c) -> str:
+    return c.avTransport.GetMediaInfo([("InstanceID", 0)])["CurrentURI"] or ""
 
 
 # Covers for the track list, by track uri. Spotify tells where a cover is in about 0.1 s; the
@@ -579,7 +703,7 @@ def jump(ip: str, index: int, uri: str) -> int:
 _queues: dict[str, tuple[int, int, str]] = {}
 
 
-def _track_key(uri: str | None) -> str:
+def track_key(uri: str | None) -> str:
     return unquote(uri or "").split("?")[0]
 
 
@@ -589,15 +713,15 @@ def fingerprint(ip: str) -> str:
     Cheap to ask often: the queue is only read again when Sonos says it changed.
     """
     c = _coordinator(ip)
-    uri = c.avTransport.GetMediaInfo([("InstanceID", 0)])["CurrentURI"] or ""
+    uri = _media_uri(c)
     if not uri.startswith("x-rincon-queue:"):
-        return "uri:" + _track_key(uri)
+        return "uri:" + track_key(uri)
     with _locks[c.uid]:  # not while play() fills or shuffles it
         page = c.get_queue(max_items=1)
         seen = (page.update_id, page.total_matches)
         if (known := _queues.get(c.uid)) and known[:2] == seen:
             return known[2]
-        keys = sorted(_track_key(_uri(t)) for t in _queue(c))
+        keys = sorted(track_key(_uri(t)) for t in _queue(c))
     result = "queue:" + hashlib.sha1("\n".join(keys).encode()).hexdigest()
     _queues[c.uid] = (*seen, result)
     return result

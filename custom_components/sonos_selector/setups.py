@@ -71,6 +71,7 @@ class Setups:
         self._data: dict = {}
         self.tokens = None  # the logins for searching, see search.py
         self.played = 0  # how many times a button was tapped
+        self.started: dict[str, list[str]] = {}  # playlists as they were when played unshuffled
         self.pending: dict[str, tuple] = {}  # logins begun in the card: speaker and two codes
 
     async def async_load(self, shared: bool) -> None:
@@ -240,6 +241,30 @@ class Setups:
             left.insert(at, {"members": members, "name": name.strip()})
         self._data["groups"] = left
         await self._save()
+
+    # ---- playlists somebody put in another order ----
+
+    def order(self, preset: str) -> list[str] | None:
+        return self._data.get("orders", {}).get(preset)
+
+    @callback
+    def set_order(self, preset: str, order: list[str]) -> None:
+        orders = self._data.setdefault("orders", {})
+        orders.pop(preset, None)
+        orders[preset] = order
+        for old in list(orders)[:-50]:  # those changed longest ago
+            del orders[old]
+        self._store.async_delay_save(lambda: self._data, 5)
+
+    @callback
+    def edited(self, before: str, after: str) -> None:
+        """The queue was changed here, so it is still the music of the button that started it."""
+        for playing in self._data["playing"].values():
+            if playing and playing["print"] == before:
+                playing["print"] = after
+        self.played += 1
+        self._changed()
+        self._store.async_delay_save(lambda: self._data, 5)
 
     # ---- what the last tapped button started, so every device can mark it ----
 

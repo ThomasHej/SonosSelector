@@ -6,6 +6,7 @@ const ICONS = {
   link: "M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z",
   list: "M3 5h2v2H3V5zm4 0h14v2H7V5zM3 11h2v2H3v-2zm4 0h14v2H7v-2zM3 17h2v2H3v-2zm4 0h14v2H7v-2z",
   down: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z",
+  dots: "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z",
   prev: "M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z",
   back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
   cog: "M19.14 12.94c.04-.3.06-.61.06-.94s-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.48.48 0 0 0-.12-.61l-2.01-1.58zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2z",
@@ -517,7 +518,7 @@ class SonosSelectorCard extends HTMLElement {
     w.last = e;
     if (JSON.stringify(e.choices) !== JSON.stringify(this._groups || [])) { this._groups = e.choices; this._redraw(); }
     if (i && !this._unsaved && !this._dirty && ((e.v ?? null) !== this._data.v || e.shared !== i.shared || e.can_edit !== i.can_edit)) this._loadPresets();
-    if (last && last.played !== e.played) { this._played = e.played; this._refreshActive(); }
+    if (last && last.played !== e.played) { this._played = e.played; this._refreshActive(); if (this._dialog?.view === "queue" && this._dialog.tracks && !this._dialog.busyEdit) this._loadQueue(); }
   }
 
   _b(id) { return this._buttons.find((b) => b.id === id); }
@@ -764,7 +765,7 @@ class SonosSelectorCard extends HTMLElement {
     if (this._dialog === d && d.view === "menu") this._render();
   }
   // What is open on top of the card: a window or one of the lists.
-  get _onTop() { return this.shadowRoot.querySelector(this._dialog ? "#ov" : this._menu === "vol" ? ".vp" : this._menu ? ".sps:not([hidden])" : "nothing"); }
+  get _onTop() { return this.shadowRoot.querySelector(this._dialog ? (this._dialog.menu ? ".tmn" : "#ov") : this._menu === "vol" ? ".vp" : this._menu ? ".sps:not([hidden])" : "nothing"); }
   // Tab goes round in it, also when the keyboard was somewhere else on the page.
   _keepIn(e) {
     const top = e.key === "Tab" || e.key === "Escape" ? this._onTop : null, now = this.shadowRoot.activeElement;
@@ -949,15 +950,18 @@ class SonosSelectorCard extends HTMLElement {
     let tracks = null, err = null;
     try { tracks = await this._ws("queue"); } catch (e) { err = e.message || String(e); }
     if (this._dialog !== d || n !== d.n) return;
-    if (tracks) d.tracks = tracks;
+    if (this._drag || d.busyEdit) { d.again = true; return; } // not under the finger
+    d.again = false;
+    if (tracks) { d.tracks = tracks; d.at = null; d.menu = null; }
     if (err) d.error = err;
     this._redraw();
   }
   // Reads the list again when it no longer fits what the speaker says.
   _checkQueue() {
     const d = this._dialog, a = this._state?.attributes;
-    if (d?.view !== "queue" || !d.tracks || !a?.queue_size) return;
-    const t = d.tracks[a.queue_position - 1], other = !!a.media_title && t?.title !== a.media_title;
+    if (d?.view !== "queue" || !d.tracks || !a?.queue_size || d.busyEdit) return;
+    if (d.at && d.at.was !== a.queue_position) d.at = null; // Home Assistant has noticed
+    const t = d.tracks[this._curTrack()], other = !!a.media_title && t?.title !== a.media_title;
     if (a.queue_size === d.size && !(other && d.seen !== a.media_title)) return;
     d.seen = a.media_title;
     this._loadQueue();
@@ -977,14 +981,140 @@ class SonosSelectorCard extends HTMLElement {
     d.want = null;
     this._redraw();
   }
+  // The track that plays, from 0. Right after a change here, Home Assistant still gives the old place.
+  _curTrack() { const at = this._dialog.at, p = this._state?.attributes.queue_position || 0; return at && at.was === p ? at.now : p - 1; }
+  // Changes the queue: move (to a place), next, skip or delete. Shown at once, then as the speaker says it is.
+  async _editQueue(action, i, to) {
+    const d = this._dialog, cur = this._curTrack(), t = d.tracks?.[i];
+    if (!t || d.busyEdit) return;
+    d.menu = null; d.error = null;
+    const list = d.tracks.slice(), playing = list[cur];
+    list.splice(i, 1);
+    if (action !== "delete") list.splice(action === "move" ? to : cur - (i < cur) + (action === "next"), 0, t);
+    const place = (l) => { const now = l.indexOf(playing); d.at = now < 0 ? null : { was: this._state.attributes.queue_position, now }; };
+    d.tracks = list;
+    place(list);
+    d.size = list.length;
+    d.busyEdit = true;
+    this._render();
+    let r = null;
+    try { r = await this._ws("edit", { action, index: i, uri: t.uri, ...(action === "move" ? { to } : {}) }); } catch (e) { d.error = e.message || String(e); }
+    d.busyEdit = false;
+    this._aheadKey = null; // another track may be the next one
+    if (this._dialog !== d) return;
+    if (!r || r.tracks.length !== list.length || r.tracks.some((x, k) => x.uri !== list[k].uri)) await this._loadQueue();
+    else this._redraw();
+  }
+  _openTrackMenu(i, el) {
+    const d = this._dialog, b = el.getBoundingClientRect(), up = b.bottom + 200 > innerHeight;
+    d.menu = { i, css: `right:${Math.round(document.documentElement.clientWidth - b.right + 4)}px;${up ? `bottom:${Math.round(innerHeight - b.top)}px` : `top:${Math.round(b.bottom)}px`}` };
+    this._render();
+    this.shadowRoot.querySelector(".tmn button:not(:disabled)")?.focus({ preventScroll: true });
+  }
+  _closeTrackMenu() {
+    const i = this._dialog.menu?.i;
+    this._dialog.menu = null;
+    this._render();
+    this.shadowRoot.querySelector(`[data-tm="${i}"]`)?.focus({ preventScroll: true });
+  }
+  _trackMenuHtml() {
+    const d = this._dialog, i = d.menu?.i, cur = this._curTrack();
+    if (d.view !== "queue" || !d.menu || !d.tracks?.[i]) return "";
+    const item = (act, text, off) => `<button class="${act === "delete" ? "red" : ""}" role="menuitem" data-act="${act}" ${off ? "disabled" : ""}>${text}</button>`;
+    return `<div class="tmb" id="tmb"></div><div class="tmn" role="menu" tabindex="-1" aria-label="${esc(d.tracks[i].title)}" style="${d.menu.css}">${item("play", "Play")}${item("next", "Play next", cur < 0 || i === cur || i === cur + 1)}${item("skip", "Skip", cur < 0 || i < cur)}${item("delete", "Delete")}</div>`;
+  }
+  // Drag a track to another place; the others make room. By its number at once, with a mouse
+  // anywhere, and with a finger elsewhere after holding it, as the list must be able to scroll.
+  _bindQueue() {
+    const r = this.shadowRoot, d = this._dialog, box = r.querySelector(".trl"), view = r.querySelector(".dl");
+    r.querySelectorAll("[data-tm]").forEach((el) => (el.onclick = () => this._openTrackMenu(+el.dataset.tm, el)));
+    r.querySelectorAll("[data-act]").forEach((el) => (el.onclick = () => {
+      const act = el.dataset.act, i = d.menu.i;
+      if (act === "play") { d.menu = null; this._jump(i); }
+      else if (act === "skip" && i === this._curTrack()) { this._closeTrackMenu(); this._hass.callService("media_player", "media_next_track", { entity_id: this._player }); }
+      else this._editQueue(act, i);
+    }));
+    const tmb = r.getElementById("tmb");
+    if (tmb) tmb.onclick = () => this._closeTrackMenu();
+    if (!box) return;
+    const rows = [...box.children];
+    let drag = null;
+    box.oncontextmenu = (e) => { if (drag) e.preventDefault(); };
+    box.addEventListener("touchmove", (e) => { if (drag?.on) e.preventDefault(); }, { passive: false }); // or the list would scroll
+    box.onkeydown = (e) => { // with the keyboard: Alt and the arrows
+      const row = e.target.closest(".trw"), i = rows.indexOf(row), to = i + ({ ArrowUp: -1, ArrowDown: 1 }[e.key] || 0);
+      if (!e.altKey || to === i || i < 0 || to < 0 || to >= rows.length) return;
+      e.preventDefault();
+      if (d.busyEdit || this._drag) return;
+      this._editQueue("move", i, to);
+      this.shadowRoot.querySelector(`.dlg [data-tr="${to}"]`)?.focus();
+    };
+    box.onpointerdown = (e) => {
+      const row = e.target.closest(".trw");
+      if (!row || e.button || drag || d.want !== null || d.busyEdit || e.target.closest("[data-tm]")) return;
+      const i = rows.indexOf(row), quick = e.pointerType === "mouse" || !!e.target.closest(".no"), h = row.offsetHeight, top = view.scrollTop;
+      let to = i, y = e.clientY, timer = null, frame = 0;
+      this._pressing = true;
+      const show = () => {
+        const dy = y - e.clientY + view.scrollTop - top;
+        row.style.transform = `translateY(${clamp(dy, -i * h, (rows.length - 1 - i) * h)}px)`;
+        const at = clamp(i + Math.round(dy / h), 0, rows.length - 1);
+        if (at === to) return;
+        to = at;
+        rows.forEach((x, k) => { if (x !== row) x.style.transform = k > i && k <= to ? `translateY(${-h}px)` : k < i && k >= to ? `translateY(${h}px)` : ""; });
+      };
+      const scroll = () => { // near the edges the list moves along
+        const b = view.getBoundingClientRect(), by = y < b.top + 50 ? y - b.top - 50 : y > b.bottom - 50 ? y - b.bottom + 50 : 0;
+        if (by) { view.scrollTop += clamp(by / 4, -14, 14); show(); }
+        frame = requestAnimationFrame(scroll);
+      };
+      const start = () => {
+        clearTimeout(timer);
+        drag.on = this._drag = true;
+        try { box.setPointerCapture(e.pointerId); } catch (_) {}
+        box.classList.add("dragging");
+        row.classList.add("held");
+        if (!quick) navigator.vibrate?.(15);
+        frame = requestAnimationFrame(scroll);
+      };
+      const move = (m) => {
+        if (m.pointerId !== e.pointerId) return;
+        y = m.clientY;
+        if (drag.on) show();
+        else if (Math.hypot(m.clientX - e.clientX, y - e.clientY) > (quick ? 4 : 10)) { if (quick) { start(); show(); } else end(m, false); }
+      };
+      const end = (m, keep) => {
+        if (m.pointerId !== e.pointerId) return;
+        const on = drag.on;
+        clearTimeout(timer);
+        cancelAnimationFrame(frame);
+        ["pointermove", "pointerup", "pointercancel"].forEach((n, k) => window.removeEventListener(n, [move, up, off][k]));
+        drag = null;
+        this._pressing = false;
+        if (on) {
+          this._drag = false;
+          d.noClick = Date.now() + 300; // letting go isn't a tap
+          if (keep && to !== i && this._dialog === d) { this._editQueue("move", i, to); return; }
+          if (this._dialog === d) this._render();
+        } else if (!this._shown) this._redraw();
+        if (d.again && this._dialog === d) this._loadQueue();
+      };
+      const up = (m) => end(m, true), off = (m) => end(m, false);
+      drag = { on: false };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+      window.addEventListener("pointercancel", off);
+      if (!quick) timer = setTimeout(start, 350);
+    };
+  }
   _queueHtml() {
-    const d = this._dialog, cur = (this._state.attributes.queue_position || 0) - 1;
+    const d = this._dialog, cur = this._curTrack();
     return `${d.error ? `<div class="msg err">${esc(d.error)}</div>` : ""}${!d.tracks ? (d.error ? "" : `<div class="sec"><div class="bar"></div></div>`)
       : !d.tracks.length ? `<div class="msg">The queue is empty.</div>`
-      : d.tracks.map((t, i) => `<button class="tr ${i === cur ? "cur" : ""}" data-tr="${i}" ${d.want === null ? "" : "disabled"} ${i === cur ? 'aria-current="true"' : ""}>
+      : `<div class="trl">${d.tracks.map((t, i) => `<div class="trw"><button class="tr ${i === cur ? "cur" : ""}" data-tr="${i}" ${d.want === null ? "" : "disabled"} ${i === cur ? 'aria-current="true"' : ""}>
         <span class="no">${i + 1}</span><span class="th">${icon(ICONS.music, 20)}${this._thumbs?.[t.uri] ? `<img src="${esc(this._thumbs[t.uri])}" alt="">` : ""}</span>
         <span class="tn"><b>${esc(t.title || "Unknown track")}</b><small>${esc(t.artist)}</small></span>
-        ${d.want === i ? `<i class="sm"></i>` : i === cur ? `<div class="on">${this._state.state === "playing" ? BARS : icon(ICONS.pause, 18)}</div>` : ""}</button>`).join("")}`;
+        ${d.want === i ? `<i class="sm"></i>` : i === cur ? `<div class="on">${this._state.state === "playing" ? BARS : icon(ICONS.pause, 18)}</div>` : ""}</button><button class="ib" data-tm="${i}" aria-haspopup="menu" aria-label="More for ${esc(t.title || "this track")}" ${d.want === null ? "" : "disabled"}>${icon(ICONS.dots, 22)}</button></div>`).join("")}</div>`}`;
   }
 
   // Covers are fetched for the rows in view only, a few at a time.
@@ -1553,7 +1683,7 @@ class SonosSelectorCard extends HTMLElement {
 
     // Rebuilding the DOM loses focus and scroll position; put them back afterwards.
     const root = this.shadowRoot, act = root.activeElement;
-    const focus = act && (act.id ? "#" + act.id : act.dataset.i ? `.slot[data-i="${act.dataset.i}"]` : ["sp", "g", "tg", "vol", "mem", "tr", "r"].filter((k) => act.dataset[k]).map((k) => `${act.closest(".dlg") ? ".dlg " : ""}[data-${k}="${act.dataset[k]}"]`)[0] || null);
+    const focus = act && (act.id ? "#" + act.id : act.dataset.i ? `.slot[data-i="${act.dataset.i}"]` : ["sp", "g", "tg", "vol", "mem", "tr", "tm", "r"].filter((k) => act.dataset[k]).map((k) => `${act.closest(".dlg") ? ".dlg " : ""}[data-${k}="${act.dataset[k]}"]`)[0] || null);
     const sel = ["lbl", "q", "gname"].includes(act?.id) ? [act.selectionStart, act.selectionEnd] : null;
     const scroll = root.querySelector(".dl")?.scrollTop;
     this._shown = this._all.map((e) => this._hass.states[e]);
@@ -1664,6 +1794,21 @@ class SonosSelectorCard extends HTMLElement {
         .sp:disabled { opacity: .4; cursor: default; }
         .sp:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
         .tr { width: 100%; min-height: 52px; padding: 4px 16px 4px 8px; display: flex; align-items: center; gap: 8px; border: none; background: none; color: var(--primary-text-color); font: inherit; text-align: left; cursor: pointer; }
+        .trl { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+        .trw { position: relative; }
+        .trw > .ib { position: absolute; right: 4px; top: 50%; margin-top: -20px; color: var(--secondary-text-color); }
+        .trw .tr { padding-right: 48px; }
+        .tr .no { align-self: stretch; align-items: center; touch-action: none; cursor: grab; }
+        .dragging .trw { transition: transform .15s; }
+        .dragging .tr, .dragging .tr .no { cursor: grabbing; }
+        .dragging .trw.held { z-index: 1; transition: none; background: var(--card-background-color, #fff); box-shadow: 0 4px 16px rgba(0,0,0,.4); }
+        .tmb { position: fixed; inset: 0; }
+        .tmn { position: fixed; min-width: 160px; padding: 6px 0; border-radius: 12px; background: var(--card-background-color, #fff); color: var(--primary-text-color); border: 1px solid var(--divider-color); box-shadow: 0 8px 28px rgba(0,0,0,.35); }
+        .tmn:focus { outline: none; }
+        .tmn button { display: block; width: 100%; min-height: 44px; padding: 0 20px; border: none; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+        .tmn button:hover, .tmn button:focus-visible { background: var(--secondary-background-color); outline: none; }
+        .tmn .red { color: var(--error-color, #db4437); }
+        .tmn button:disabled { color: var(--disabled-text-color, #9e9e9e); cursor: default; background: none; }
         .tr:hover { background: var(--secondary-background-color); }
         .tr:disabled { cursor: default; }
         .tr .th { position: relative; flex: none; width: 44px; height: 44px; margin-right: 4px; border-radius: 6px; overflow: hidden; display: flex; align-items: center; justify-content: center;
@@ -2054,7 +2199,7 @@ class SonosSelectorCard extends HTMLElement {
         <button class="b" id="close" aria-label="Close">✕</button>
       </div>
       <div class="dl">${d.view === "locked" ? `<div class="sec">Only administrators can change the buttons.</div>` : d.view === "group" ? this._groupHtml() : d.view === "queue" ? this._queueHtml() : d.view === "menu" ? this._menuHtml() : d.view === "form" ? this._formHtml() : d.view === "library" ? this._libraryHtml() : d.view === "search" ? this._searchHtml() : d.view === "slot" ? this._slotHtml() : d.view === "services" ? this._servicesHtml() : this._browseHtml()}</div>${this._formFoot()}
-    </div></div>`;
+    </div>${this._trackMenuHtml()}</div>`;
   }
 
   _bindArrange() {
@@ -2168,7 +2313,8 @@ class SonosSelectorCard extends HTMLElement {
     r.querySelector("ha-card").onkeydown = (e) => { if (e.key === "Escape" && this._menu) { this._menu = false; this._render(); } };
     r.querySelectorAll(".tr img").forEach((im) => (im.onerror = () => im.remove()));
     this._watchThumbs();
-    r.querySelectorAll("[data-tr]").forEach((el) => (el.onclick = () => this._jump(+el.dataset.tr)));
+    r.querySelectorAll("[data-tr]").forEach((el) => (el.onclick = () => { if (!(Date.now() < this._dialog.noClick)) this._jump(+el.dataset.tr); }));
+    if (this._dialog?.view === "queue") this._bindQueue();
     r.querySelectorAll("[data-sp]").forEach((el) => (el.onclick = () => this._select(el.dataset.sp.split(","))));
     r.querySelectorAll("input[data-vol]").forEach((v) => {
     const set = () => {
@@ -2205,7 +2351,7 @@ class SonosSelectorCard extends HTMLElement {
     on("close", () => this._closeDialog());
     if (d.view === "cover") on("ov", () => this._closeDialog()); // nothing to lose here
     // Clicking outside does nothing on purpose: it is too easy to lose what you were editing.
-    on("ov", (e) => { if (e.key === "Escape") this._closeDialog(); }, "onkeydown");
+    on("ov", (e) => { if (e.key !== "Escape") return; if (d.menu) this._closeTrackMenu(); else this._closeDialog(); }, "onkeydown");
     // menu
     r.querySelectorAll("[data-cap]").forEach((el) => (el.onclick = () => this._openCapture(el.dataset.cap)));
     on("delpic", () => this._setPicture(null));
